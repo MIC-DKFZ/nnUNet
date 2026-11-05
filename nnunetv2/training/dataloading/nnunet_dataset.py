@@ -91,7 +91,7 @@ def comp_blosc2_params(
     patch_size: Sequence[int],
     bytes_per_pixel: int = 4,
     max_block_nbytes: int = 128 * 1024,
-    max_chunk_nbytes: int = 6 * 1024**2,
+    max_chunk_nbytes: int = 1536 * 1024,
     max_chunk_to_patch_ratio_per_axis: Optional[float] = 1.5,
     grow_singleton_patch_axes: bool = False,
 ) -> Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int]]:
@@ -109,6 +109,14 @@ def comp_blosc2_params(
 
     max_block_nbytes and max_chunk_nbytes are hard caps on the logical useful
     payload, not on any internally padded Blosc2 extent.
+
+    Defaults: 128 KiB blocks (smaller blocks made training reads slower: each decoded
+    block is copied into the patch row by row, and the training loader crops the
+    rotation-enlarged initial patch, so few blocks are decoded beyond the patch anyway)
+    and 1.5 MiB chunks (up to 6 MiB before; smaller chunks keep blosc2's copy of the
+    decoded blocks into the patch more cache friendly: a few % faster reads of large
+    cases, same file size and write time). 2D configurations keep their single-slice
+    chunks unless a slice is larger than 1.5 MiB (a 512x512 float32 slice is 1 MiB).
 
     Block and chunk shapes are chosen to roughly follow the image aspect ratio,
     subject to:
