@@ -1,0 +1,311 @@
+"""
+The registry: the one Hugging Face repo the hub's search, info and predict start from.
+
+    <registry> (a dataset repo, MIC-DKFZ/nnUNet_hub unless nnUNet_hub_registry says otherwise)
+        README.md
+        models/<owner>__<name>.yaml     one per model: repo id and the commit it is pinned to
+        datasets/<short name>/          dataset card (README.md), dataset.yaml, splits_final.json
+        index.json                      generated from the above; never edited by hand
+
+A dataset is identified by the short_name in its dataset.yaml. The first model of a dataset brings the dataset's
+dataset.yaml and splits_final.json. Every further model of that dataset must use exactly these cases and splits, so
+cross-validation results of all models of a dataset are comparable.
+
+Official models (MIC-DKFZ) are committed directly. Everyone else opens a pull request on the registry
+(create_pr=True); after merging it, a maintainer runs `nnUNetv2_hub build-index`, which regenerates index.json and
+the dataset cards.
+"""
+import datetime
+import json
+import os
+from typing import Dict, List, Optional, Tuple
+
+import yaml
+
+from nnunetv2.hub.metadata import SHORT_NAME_RE, label_table, label_values, model_citations, usage_lines
+from nnunetv2.hub.results import CV_DICE_DEFINITION
+
+DEFAULT_REGISTRY = os.environ.get('nnUNet_hub_registry', 'MIC-DKFZ/nnUNet_hub')
+OFFICIAL_NAMESPACE = 'MIC-DKFZ'
+REGISTRY_REPO_TYPE = 'dataset'
+INDEX_SCHEMA_VERSION = 2
+
+
+def model_entry_path(repo_id: str) -> str:
+    return f'models/{repo_id.replace("/", "__")}.yaml'
+
+
+def _api(token=None):
+    from huggingface_hub import HfApi
+    return HfApi(token=token)
+
+
+def _download_text(repo_id: str, filename: str, revision: Optional[str] = None, repo_type: str = 'model',
+                   token=None) -> str:
+    from huggingface_hub import hf_hub_download
+    with open(hf_hub_download(repo_id, filename, revision=revision, repo_type=repo_type, token=token),
+              encoding='utf-8') as f:
+        return f.read()
+
+
+def _normalized_splits(splits: List[dict]) -> List[dict]:
+    return [{'train': sorted(s['train']), 'val': sorted(s['val'])} for s in splits]
+
+
+def _yaml_bytes(obj) -> bytes:
+    return yaml.safe_dump(obj, sort_keys=False, allow_unicode=True).encode('utf-8')
+
+
+VARIANT_INDEX_KEYS = ('trainer', 'inference_trainer', 'plans', 'configuration', 'cv_dice', 'cv_dice_per_label',
+                      'has_fold_all', 'mirroring_axes', 'num_parameters', 'patch_size', 'spacing',
+                      'weights_half_precision')
+
+
+def variant_records(info: dict) -> Dict[str, dict]:
+    """What the index keeps of each variant in a model_info.json."""
+    return {v: {k: d.get(k) for k in VARIANT_INDEX_KEYS} for v, d in info['variants'].items()}
+
+
+def _model_record(entry: dict, token=None) -> Tuple[dict, dict]:
+    """
+    (everything the index needs about one registered model, its model_info.json), read from the model repo at its
+    pinned commit.
+    """
+    repo, rev = entry['repo_id'], entry['revision']
+    info = json.loads(_download_text(repo, 'model_info.json', rev, token=token))
+    hub = yaml.safe_load(_download_text(repo, 'hub.yaml', rev, token=token))
+    variants = variant_records(info)
+    best = info['best_variant']
+    return {
+        'repo_id': repo, 'revision': rev, 'tier': entry['tier'], 'dataset': entry['dataset'],
+        'nnunet_dataset': info['dataset'],  # the folder in the model repo
+        'weights_license': hub['weights_license'],
+        # papers to cite for this model besides nnU-Net and the dataset (e.g. nnU-Net Revisited for ResEnc)
+        'citation': model_citations(info) + list(hub.get('citation') or []),
+        'default_variant': info['default_variant'], 'best_variant': best,
+        'cv_dice': info['variants'][best]['cv_dice'],
+        'needs_external_trainer': bool(hub.get('external_trainer')),
+        'external_trainer': hub.get('external_trainer') or None,  # url, commit, instructions
+        'nnunet_version': info['nnunet_version'],
+        'preview': (info.get('preview') or {}).get('file'),
+        'variants': variants,
+    }, info
+
+
+def build_index(entries: List[dict], dataset_metas: Dict[str, dict], token=None) -> dict:
+    models, dataset_infos = [], {}
+    for e in entries:
+        record, info = _model_record(e, token)
+        models.append(record)
+        dataset_infos.setdefault(record['dataset'], info)  # channel names, labels etc. of the dataset
+    datasets = {}
+    for name, meta in dataset_metas.items():
+        ranked = sorted((m for m in models if m['dataset'] == name), key=lambda m: -(m['cv_dice'] or -1))
+        info = dataset_infos.get(name, {})
+        datasets[name] = {
+            'short_name': name,
+            'description': meta['description'], 'source': meta['source'], 'license': meta['license'],
+            'license_per_source': meta.get('license_per_source') or {},
+            'acknowledgement': meta.get('acknowledgement'), 'obligations': meta.get('obligations') or [],
+            'citation': list(meta.get('citation') or []),
+            'data_changes': meta['data_changes'], 'labels': meta['labels'],
+            'label_values': label_values(info['labels'], info.get('regions_class_order')) if info.get('labels') else {},
+            'region_based': bool(info.get('regions_class_order')),
+            'channel_names': info.get('channel_names'), 'file_ending': info.get('file_ending'),
+            'num_training_cases': info.get('num_training_cases'),
+            'models': [m['repo_id'] for m in ranked],
+        }
+    return {'schema_version': INDEX_SCHEMA_VERSION,
+            'generated': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
+            'datasets': datasets, 'models': models}
+
+
+def render_dataset_card(ds: dict, models: List[dict]) -> str:
+    out = [f'# {ds["short_name"]}', '', ds['description'], '']
+    by_repo = {m['repo_id']: m for m in models}
+    best = by_repo[ds['models'][0]] if ds['models'] else None
+    if best and best.get('preview'):
+        out += [f'![validation case](https://huggingface.co/{best["repo_id"]}/resolve/{best["revision"]}/'
+                f'{best["preview"]})', '',
+                f'*A validation case, predicted by {best["repo_id"]} in its cross-validation.*', '']
+    out += ['## Use it', '']
+    if ds.get('channel_names'):
+        out += usage_lines(ds['short_name'], ds['channel_names'], ds['file_ending'])
+    out += [f'`{ds["short_name"]}` runs the best model below.', '', '## Training data', '']
+    src = ds['source']
+    rel = f', {src["release"]}' if src.get('release') else ''
+    out += [f'- Source: [{src["name"]}{rel}]({src["url"]})', f'- Data license: {ds["license"]}']
+    for s, sl in ds['license_per_source'].items():
+        out.append(f'  - {s}: {sl}')
+    out.append(f'- Changes made to the data: {ds["data_changes"]}')
+    out += [f'- Obligation: {o}' for o in ds['obligations']]
+    if ds.get('num_training_cases'):
+        out.append(f'- Training cases: {ds["num_training_cases"]}')
+    out += ['', '## Labels', ''] + label_table(ds['labels'], ds.get('label_values') or {},
+                                                ds.get('region_based', False))
+    out += ['', '## Models', '', 'Ranked by CV Dice (below). All models of this dataset use the same splits '
+            '(splits_final.json in this folder).', '',
+            '| Model | Best variant | CV Dice | Weights license | Tier |', '| --- | --- | --- | --- | --- |']
+    for repo in ds['models']:
+        m = by_repo[repo]
+        out.append(f'| [{repo}](https://huggingface.co/{repo}) | `{m["best_variant"]}` | {m["cv_dice"]:.4f} | '
+                   f'{m["weights_license"]} | {m["tier"]} |')
+    out += ['', CV_DICE_DEFINITION + " Per-label and per-case values are in each fold's `validation/summary.json` "
+            "in the model repos."]
+    if ds.get('acknowledgement'):
+        out += ['', '## Acknowledgement', '', ds['acknowledgement']]
+    if ds['citation']:
+        out += ['', '## Citation', ''] + [f'- {c}' for c in ds['citation']]
+    return '\n'.join(out) + '\n'
+
+
+REGISTRY_README = """---
+pretty_name: nnU-Net model hub registry
+---
+
+# nnU-Net model hub registry
+
+The list of models the nnU-Net model hub knows. `nnUNetv2_hub search`, `info` and `predict` read `index.json` from
+here. Every model is a separate model repo, pinned to a commit in `models/`. `datasets/` holds one card per dataset
+with its license, labels, the splits every model of the dataset must use, and the models ranked by cross-validation
+Dice.
+
+`index.json` and the dataset cards are generated; do not edit them by hand.
+"""
+
+
+def register(repo_id: str, revision: Optional[str] = None, registry: str = DEFAULT_REGISTRY,
+             create_pr: Optional[bool] = None, update_dataset: bool = False, token=None) -> str:
+    """
+    Adds the model repo `repo_id`, pinned to `revision` (default: its current head), to the registry. Returns the
+    commit or pull request URL.
+
+    A dataset is identified on the hub by the short_name in the model's dataset.yaml, not by its nnU-Net dataset name
+    (which uploaders choose freely and which only names the folder in the model repo). A model joins a registered
+    dataset only if it was trained on exactly its cases and splits; otherwise this raises, and different data needs
+    its own short_name.
+
+    update_dataset: replace the registered dataset.yaml of an already registered dataset with the model's (to
+    correct or extend it). The splits must still match.
+    """
+    from huggingface_hub import CommitOperationAdd
+    api = _api(token)
+    tier = 'official' if repo_id.split('/')[0] == OFFICIAL_NAMESPACE else 'community'
+    if create_pr is None:
+        create_pr = tier != 'official'
+    sha = api.model_info(repo_id, revision=revision).sha
+    info = json.loads(_download_text(repo_id, 'model_info.json', sha, token=token))
+    nnunet_dataset = info['dataset']  # the folder in the model repo
+    splits = json.loads(_download_text(repo_id, f'{nnunet_dataset}/splits_final.json', sha, token=token))
+    repo_meta = yaml.safe_load(_download_text(repo_id, 'dataset.yaml', sha, token=token))
+    dataset = repo_meta.get('short_name')
+    if not isinstance(dataset, str) or not SHORT_NAME_RE.fullmatch(dataset):
+        raise RuntimeError(f'short_name {dataset!r} in dataset.yaml of {repo_id}: use lowercase letters and digits, '
+                           f'words joined by single hyphens, at most 40 characters.')
+
+    from huggingface_hub.utils import RepositoryNotFoundError
+    try:  # only create it if it does not exist: others may not create repos in the registry's namespace
+        api.repo_info(registry, repo_type=REGISTRY_REPO_TYPE)
+    except RepositoryNotFoundError:
+        api.create_repo(registry, repo_type=REGISTRY_REPO_TYPE, private=True)
+    existing = set(api.list_repo_files(registry, repo_type=REGISTRY_REPO_TYPE))
+    ops = []
+    if 'README.md' not in existing:
+        ops.append(CommitOperationAdd('README.md', REGISTRY_README.encode('utf-8')))
+
+    ds_dir = f'datasets/{dataset}'
+    if f'{ds_dir}/splits_final.json' in existing:
+        canonical = json.loads(_download_text(registry, f'{ds_dir}/splits_final.json',
+                                              repo_type=REGISTRY_REPO_TYPE, token=token))
+        if _normalized_splits(canonical) != _normalized_splits(splits[:len(canonical)]):
+            raise RuntimeError(f'{dataset} is already on the hub, and {repo_id} was not trained on its cases and '
+                               f'splits ({ds_dir}/splits_final.json in {registry}). Train on exactly those, or, if '
+                               f'your data differs from it, give it its own short_name in dataset.yaml.')
+        indexed = json.loads(_download_text(registry, 'index.json', repo_type=REGISTRY_REPO_TYPE, token=token)
+                             )['datasets'].get(dataset) if 'index.json' in existing else None
+        if indexed:  # models of one dataset are ranked against each other: same inputs, same labels
+            ours = {'channel_names': info['channel_names'], 'file_ending': info['file_ending'],
+                    'label_values': label_values(info['labels'], info.get('regions_class_order'))}
+            differ = [k for k, v in ours.items() if indexed.get(k) != v]
+            if differ:
+                raise RuntimeError(f'{repo_id} differs from the models of {dataset} in {", ".join(differ)} (see '
+                                   f'index.json in {registry}). Models of one dataset must share them; different '
+                                   f'labels or inputs need their own short_name in dataset.yaml.')
+        if update_dataset:
+            dataset_meta = repo_meta
+            ops.append(CommitOperationAdd(f'{ds_dir}/dataset.yaml', _yaml_bytes(dataset_meta)))
+        else:
+            dataset_meta = yaml.safe_load(_download_text(registry, f'{ds_dir}/dataset.yaml',
+                                                         repo_type=REGISTRY_REPO_TYPE, token=token))
+    else:
+        dataset_meta = repo_meta
+        ops.append(CommitOperationAdd(f'{ds_dir}/splits_final.json', json.dumps(splits, indent=1).encode('utf-8')))
+        ops.append(CommitOperationAdd(f'{ds_dir}/dataset.yaml', _yaml_bytes(dataset_meta)))
+
+    entry = {'schema_version': INDEX_SCHEMA_VERSION, 'repo_id': repo_id, 'revision': sha, 'dataset': dataset,
+             'tier': tier, 'registered': datetime.date.today().isoformat()}
+    ops.append(CommitOperationAdd(model_entry_path(repo_id), _yaml_bytes(entry)))
+
+    if not create_pr:
+        ops += _index_operations(registry, existing, {model_entry_path(repo_id): entry}, {dataset: dataset_meta},
+                                 token)
+    description = None
+    if create_pr:  # what the maintainer reviewing the pull request has to do; the index is not part of the PR
+        description = (f'Registers {repo_id} at {sha} for {dataset} ({tier}).\n\nMaintainers: check the license, the '
+                       f'data changes and the model card, merge, then run `nnUNetv2_hub build-index` so that the model '
+                       f'appears in index.json and in the dataset card. Until then search and predict do not see it.')
+    commit = api.create_commit(registry, ops, repo_type=REGISTRY_REPO_TYPE, create_pr=create_pr,
+                               commit_message=f'Register {repo_id} ({dataset}) at {sha[:8]}',
+                               commit_description=description)
+    url = commit.pr_url if create_pr else commit.commit_url
+    print(f'Registered {repo_id}@{sha[:8]}: {url}')
+    return url
+
+
+def _index_operations(registry: str, existing: set, new_entries: Dict[str, dict], new_datasets: Dict[str, dict],
+                      token=None) -> list:
+    """
+    Commit operations writing index.json and every dataset card: what is registered, plus the model entries and
+    dataset.yaml contents this commit writes (by path and by short name).
+    """
+    from huggingface_hub import CommitOperationAdd
+    entries = {p: yaml.safe_load(_download_text(registry, p, repo_type=REGISTRY_REPO_TYPE, token=token))
+               for p in sorted(existing) if p.startswith('models/') and p.endswith('.yaml')}
+    entries.update(new_entries)
+    dataset_metas = {p.split('/')[1]: yaml.safe_load(_download_text(registry, p, repo_type=REGISTRY_REPO_TYPE,
+                                                                     token=token))
+                     for p in sorted(existing) if p.startswith('datasets/') and p.endswith('/dataset.yaml')}
+    dataset_metas.update(new_datasets)
+    index = build_index(list(entries.values()), dataset_metas, token)
+    ops = [CommitOperationAdd('index.json', json.dumps(index, indent=1).encode('utf-8'))]
+    for name, ds in index['datasets'].items():
+        ops.append(CommitOperationAdd(f'datasets/{name}/README.md',
+                                      render_dataset_card(ds, index['models']).encode('utf-8')))
+    return ops
+
+
+def rebuild_index(registry: str = DEFAULT_REGISTRY, token=None) -> str:
+    """Regenerates index.json and the dataset cards from what is registered (e.g. after merging a pull request)."""
+    api = _api(token)
+    existing = set(api.list_repo_files(registry, repo_type=REGISTRY_REPO_TYPE))
+    ops = _index_operations(registry, existing, {}, {}, token)
+    commit = api.create_commit(registry, ops, repo_type=REGISTRY_REPO_TYPE, commit_message='Rebuild index')
+    print(f'Rebuilt the index: {commit.commit_url}')
+    return commit.commit_url
+
+
+def add_to_collection(repo_id: str, repo_type: str = 'model', title: str = 'nnU-Net Model Hub',
+                      namespace: str = OFFICIAL_NAMESPACE, note: Optional[str] = None, token=None) -> str:
+    """Adds a repo to the namespace's collection called `title` (created private if it does not exist)."""
+    api = _api(token)
+    # look it up first: every create_collection call counts against a daily creation limit, even for one that exists
+    found = [c for c in api.list_collections(owner=namespace, limit=100) if c.title == title]
+    if found:
+        slug = found[0].slug
+    else:
+        slug = api.create_collection(title, namespace=namespace, private=True,
+                                     description='Pretrained nnU-Net segmentation models, each with a full 5-fold '
+                                                 'cross-validation. Start with the registry.').slug
+    api.add_collection_item(slug, repo_id, repo_type, note=note, exists_ok=True)
+    print(f'Added {repo_id} to https://huggingface.co/collections/{slug}')
+    return slug
