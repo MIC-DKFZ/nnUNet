@@ -58,6 +58,22 @@ For multi-GPU systems, select the GPU with `CUDA_VISIBLE_DEVICES`:
 CUDA_VISIBLE_DEVICES=0 nnUNetv2_train DATASET_NAME_OR_ID 3d_fullres 0 --npz
 ```
 
+## torch.compile
+
+On CUDA GPUs, `nnUNetv2_train` uses `torch.compile` by default, which makes training faster depending on the GPU.
+`torch.compile` needs Triton, which the Linux CUDA builds of pytorch install. If Triton is not installed, or the GPU's
+compute capability is below 7.0 (for example P100 or GTX 10xx), nnU-Net trains without compile and logs a warning that
+says why. If you see that warning on a GPU that supports Triton, reinstall the most recent pytorch (see
+[Installation and setup](../getting-started/installation-and-setup.md)).
+
+Set `nnUNet_compile=f` (also `false`, `0`) to train without compile, for example if compiling fails on your system:
+
+```bash
+nnUNet_compile=f nnUNetv2_train DATASET_NAME_OR_ID 3d_fullres 0
+```
+
+The training loop never compiles on CPU, MPS or native Windows, so you don't need to set it there.
+
 ## Recommended multi-GPU usage
 
 If you have multiple GPUs, the preferred strategy is usually one training per GPU:

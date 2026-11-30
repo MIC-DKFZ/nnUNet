@@ -97,7 +97,7 @@ from nnunetv2.preprocessing.resampling.resample_torch import resample_torch_forn
 from nnunetv2.inference.sliding_window_prediction import compute_gaussian, compute_steps_for_sliding_window
 from nnunetv2.utilities.checkpoints import find_checkpoint_file, load_checkpoint_file
 from nnunetv2.utilities.helpers import empty_cache, dummy_context, is_optimized_module, unwrap_network, \
-    set_default_inductor_cache_dir
+    set_default_inductor_cache_dir, compile_available
 from nnunetv2.utilities.label_handling.label_handling import determine_num_input_channels
 from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
 
@@ -171,21 +171,6 @@ def nearest_source_index(source_len: int, target_len: int, rule: str) -> torch.T
         return torch.from_numpy(np.clip(np.floor(coords + 0.5).astype(np.int64), 0, source_len - 1))
     src = torch.arange(source_len, dtype=torch.float32)[None, None]
     return F.interpolate(src, size=target_len, mode=rule)[0, 0].round().long()
-
-
-def compile_available(device: torch.device) -> Tuple[bool, str]:
-    """torch.compile needs CUDA and Triton here; nnU-Net's trainer draws the same line (no MPS, no CPU, no Windows)."""
-    if device.type != 'cuda':
-        return False, f'device is {device.type}'
-    if os.name == 'nt':
-        return False, 'Windows has no Triton wheels'
-    try:
-        import triton  # noqa: F401
-    except ImportError:
-        return False, 'Triton is not installed'
-    if torch.cuda.get_device_capability(device) < (7, 0):   # Triton's minimum (torch.utils._triton.has_triton)
-        return False, f'GPU compute capability {torch.cuda.get_device_capability(device)} < 7.0'
-    return True, ''
 
 
 def resolve_compile(requested: Union[bool, str, None], device: torch.device, num_cases: Optional[int] = None) -> bool:
