@@ -108,7 +108,7 @@ def build_index(entries: List[dict], dataset_metas: Dict[str, dict], token=None)
             'license_per_source': meta.get('license_per_source') or {},
             'acknowledgement': meta.get('acknowledgement'), 'obligations': meta.get('obligations') or [],
             'citation': list(meta.get('citation') or []),
-            'data_changes': meta['data_changes'], 'labels': meta['labels'],
+            'data_changes': meta['data_changes'], 'results_note': meta.get('results_note'), 'labels': meta['labels'],
             'label_values': label_values(info['labels'], info.get('regions_class_order')) if info.get('labels') else {},
             'region_based': bool(info.get('regions_class_order')),
             'channel_names': info.get('channel_names'), 'file_ending': info.get('file_ending'),
@@ -152,6 +152,8 @@ def render_dataset_card(ds: dict, models: List[dict]) -> str:
                    f'{m["weights_license"]} | {m["tier"]} |')
     out += ['', CV_DICE_DEFINITION + " Per-label and per-case values are in each fold's `validation/summary.json` "
             "in the model repos."]
+    if ds.get('results_note'):
+        out += ['', f'**Note:** {ds["results_note"]}']
     if ds.get('acknowledgement'):
         out += ['', '## Acknowledgement', '', ds['acknowledgement']]
     if ds['citation']:

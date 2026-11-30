@@ -144,6 +144,9 @@ def dataset_template(dataset_name: str, training_dataset_json: dict, raw_dataset
         '# Every change made to the data compared to the source: labels merged, removed or redrawn, cases left out,',
         '# images converted or cropped, grouped splits. Write none if nothing was changed.',
         f'data_changes: {TODO}',
+        '# Optional: a note shown next to the cross-validation results, e.g. how they compare with the numbers of a',
+        '# challenge or paper that uses another metric. null if not needed.',
+        'results_note: null',
         '# A readable name for every label, keyed by its name in dataset.json. Spell out abbreviations.',
         'labels:',
     ]
@@ -228,6 +231,8 @@ def validate_dataset_meta(meta: dict, dataset_name: str, training_dataset_json: 
         problems.append('dataset.yaml: preview: allowed needs a preview_note saying why')
     if meta.get('preview_flip') not in (None, 'vertical', 'horizontal'):
         problems.append("dataset.yaml: preview_flip must be null, 'vertical' or 'horizontal'")
+    if meta.get('results_note') is not None and not isinstance(meta['results_note'], str):
+        problems.append('dataset.yaml: results_note must be text or null')
     return problems
 
 
@@ -405,9 +410,10 @@ def render_readme(dataset_meta: dict, hub_meta: dict, info: dict, repo_id: Optio
     rco = info.get('regions_class_order')
     out += ['## Labels', ''] + label_table(dataset_meta['labels'], label_values(info['labels'], rco), bool(rco)) + ['']
 
-    out += ['## Cross-validation results', '',
-            CV_DICE_DEFINITION, '',
-            '| Variant | CV Dice | fold_all |', '| --- | --- | --- |']
+    out += ['## Cross-validation results', '', CV_DICE_DEFINITION, '']
+    if dataset_meta.get('results_note'):
+        out += [f'**Note:** {dataset_meta["results_note"]}', '']
+    out += ['| Variant | CV Dice | fold_all |', '| --- | --- | --- |']
     for v, d in sorted(info['variants'].items(), key=lambda x: -(x[1]['cv_dice'] or 0)):
         mark = ' (default)' if v == default else ''
         out.append(f'| `{v}`{mark} | {d["cv_dice"]:.4f} | {"yes" if d["has_fold_all"] else "no"} |')
