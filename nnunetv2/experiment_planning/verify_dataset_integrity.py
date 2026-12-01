@@ -80,8 +80,7 @@ def check_cases(image_files: List[str], label_file: str, expected_num_channels: 
     if len(spacing_seg) != len(spacing_images):
         print('Error: Image and segmentation have different spacing dimensions. '
               '\nSpacing images: %s. \nSpacing seg: %s. \nImage files: %s. \nSeg file: %s\n'
-              'A multi-component or layered segmentation may cause this. Export a scalar labelmap with '
-              'the same spatial geometry as the image before preprocessing.\n' %
+              'Export a scalar labelmap with the same spatial geometry as the image before preprocessing.\n' %
               (spacing_images, spacing_seg, image_files, label_file))
         ret = False
     elif not np.allclose(spacing_seg, spacing_images):
