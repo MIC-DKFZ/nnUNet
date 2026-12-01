@@ -71,7 +71,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           # Do not write the GITHUB_TOKEN into .git/config. The agent's
-          # allowlist includes Read/grep with no path restriction, so
+          # allowlist includes Read with no path restriction, so
           # a persisted token in .git/config would be reachable by a
           # successful prompt injection.
           persist-credentials: false
@@ -142,7 +142,7 @@ jobs:
 
           claude_args: |
             --model claude-opus-5-5
-            --allowedTools "Read,Write,Glob,Grep,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh search issues:*),Bash(grep:*),Bash(ls:*)"
+            --allowedTools "Read,Write,Glob,Grep,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh search issues:*),Bash(ls:*)"
             --max-turns 15
 
       # Post review and apply labels OUTSIDE the model's reach. PR number
@@ -209,17 +209,31 @@ jobs:
       issues: write
       pull-requests: write
       id-token: write
+    env:
+      # The agent reads text that anyone can write (issue and PR threads), so the Anthropic key and the other
+      # secrets are scrubbed from its subprocesses, as the action does when allowed_non_write_users is set.
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
     steps:
       - name: Checkout PR merge ref
         uses: actions/checkout@v4
         with:
           ref: refs/pull/${{ github.event.issue.number }}/merge
-          # Defense in depth: the agent has Read/grep with no path
+          # Defense in depth: the agent has Read with no path
           # restriction, so don't leave a usable token in .git/config.
           persist-credentials: false
 
       - name: Reset agent output files
         run: rm -f /tmp/pr-review.md /tmp/pr-comment.md /tmp/pr-labels.txt
+
+      # With bubblewrap, the agent's subprocesses also run in their own PID namespace and cannot read the
+      # environment of the Claude process. The action installs it itself only when allowed_non_write_users is set.
+      - name: Install subprocess isolation (bubblewrap)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap socat
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Run Claude PR Agent On-Demand (Opus)
         uses: anthropics/claude-code-action@v1
@@ -289,7 +303,7 @@ jobs:
 
           claude_args: |
             --model claude-opus-5-5
-            --allowedTools "Read,Write,Glob,Grep,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh search issues:*),Bash(grep:*),Bash(ls:*)"
+            --allowedTools "Read,Write,Glob,Grep,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh search issues:*),Bash(ls:*)"
             --max-turns 25
 
       # Post review or conversation comment OUTSIDE the model's reach.
