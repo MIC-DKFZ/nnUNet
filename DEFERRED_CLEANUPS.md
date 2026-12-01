@@ -116,3 +116,19 @@ name for two values, so that the method can be called more than once without spl
   build their own data loaders, and would silently get the batch's value instead of their rank's share under DDP.
 - **Breaks:** custom `get_dataloaders` (and anything else) that reads `oversample_foreground_percent` after the split
   and expects the rank's share.
+
+### Require torch >= 2.6 and drop nnU-Net's own checkpoint unpickler
+
+`.pth` checkpoints of older nnU-Net versions are pickles. From torch 2.6 on they are loaded with
+`torch.load(weights_only=True)`. Before 2.6 that can be tricked into running code (CVE-2025-32434), so
+`serialization.torch_load_restricted` falls back to nnU-Net's own restricted unpickler (`TORCH_WEIGHTS_ONLY_IS_SAFE`,
+`_torch_load_with_own_unpickler`, `_RestrictedTorchUnpickler`, `_TORCH_PICKLE_GLOBALS`), which relies on private torch
+helpers.
+
+- **Do:** raise the torch requirement to at least 2.6 (or the oldest version the tests run on), delete the fallback
+  and its tests, and drop the `intel_macos` extra. Volta and Turing stay supported through PyTorch's CUDA 12.6
+  wheels, which the installation instructions should then name for these GPUs (the CUDA 12.8 and 13 wheels start at
+  Turing).
+- **Deferred because:** Intel Macs cannot install torch newer than 2.2.
+- **Breaks:** Intel Macs. With a floor above 2.7 also machines whose NVIDIA driver is too old for CUDA 12 (the CUDA
+  11 builds end with torch 2.7).

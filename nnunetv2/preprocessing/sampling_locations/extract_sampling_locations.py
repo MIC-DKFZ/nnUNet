@@ -16,7 +16,7 @@ from typing import List, Optional, Sequence, Tuple, Union
 
 import blosc2
 import numpy as np
-from batchgenerators.utilities.file_and_folder_operations import isfile, join, load_json, load_pickle
+from batchgenerators.utilities.file_and_folder_operations import isfile, join, load_json
 
 from nnunetv2.configuration import default_num_processes
 from nnunetv2.paths import nnUNet_preprocessed
@@ -26,6 +26,7 @@ from nnunetv2.training.dataloading.foreground_locations import (
 from nnunetv2.utilities.dataset_name_id_conversion import maybe_convert_to_dataset_name
 from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
 from nnunetv2.utilities.pool_utils import imap_unordered_with_progress
+from nnunetv2.utilities.serialization import load_properties
 
 DEFAULT_SEED = 1234
 DEFAULT_MIN_NUM_SAMPLES = 10000
@@ -59,13 +60,14 @@ def present_labels_from_class_locations(class_locations: dict, classes_or_region
     return sorted(_requested_labels(classes_or_regions) - (in_empty - in_nonempty))
 
 
-def extract_case(seg_file: str, pkl_file: Optional[str], classes_or_regions: Sequence,
+def extract_case(seg_file: str, case_file_truncated: Optional[str], classes_or_regions: Sequence,
                  seed: int = DEFAULT_SEED, min_num_samples: int = DEFAULT_MIN_NUM_SAMPLES,
                  min_percent_coverage: float = DEFAULT_MIN_PERCENT_COVERAGE,
                  verbose: bool = False) -> Tuple[Tuple[int, int, int], dict]:
     """
     Runs in a worker process. Returns the case's spatial shape and a dict of
-    class key -> sorted 1D uint64 linear indices.
+    class key -> sorted 1D uint64 linear indices. case_file_truncated: the case's path without file ending, to read
+    its properties from (None: no properties).
     """
     # imported here so that worker processes started with 'spawn' do not pay for it at import time
     from nnunetv2.preprocessing.preprocessors.default_preprocessor import DefaultPreprocessor
@@ -79,12 +81,14 @@ def extract_case(seg_file: str, pkl_file: Optional[str], classes_or_regions: Seq
     # recorded it, and on a legacy dataset the old sampling result implies it - so there is no reason to
     # scan the segmentation for it here.
     present_labels = None
-    if pkl_file is not None and isfile(pkl_file):
-        properties = load_pickle(pkl_file)
-        if 'present_labels' in properties:
-            present_labels = properties['present_labels']
-        elif 'class_locations' in properties:
-            present_labels = present_labels_from_class_locations(properties['class_locations'], classes_or_regions)
+    try:
+        properties = load_properties(case_file_truncated) if case_file_truncated is not None else {}
+    except FileNotFoundError:
+        properties = {}
+    if 'present_labels' in properties:
+        present_labels = properties['present_labels']
+    elif 'class_locations' in properties:
+        present_labels = present_labels_from_class_locations(properties['class_locations'], classes_or_regions)
 
     class_locations = DefaultPreprocessor._sample_foreground_locations(
         seg, classes_or_regions, seed=seed, verbose=verbose,
@@ -126,7 +130,7 @@ def extract_sampling_locations_for_folder(folder: str, classes_or_regions: Seque
                            'min_percent_coverage': min_percent_coverage}
 
     writer = ForegroundLocationsWriter(folder, class_keys, sampling_parameters=sampling_parameters)
-    args = [(join(folder, i + '_seg.b2nd'), join(folder, i + '.pkl'), class_keys, seed, min_num_samples,
+    args = [(join(folder, i + '_seg.b2nd'), join(folder, i), class_keys, seed, min_num_samples,
              min_percent_coverage, verbose) for i in identifiers]
     for i, (shape, locations) in imap_unordered_with_progress(
             extract_case, args, num_processes, desc='Extracting foreground sampling locations',

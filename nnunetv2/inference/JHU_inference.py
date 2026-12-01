@@ -7,7 +7,7 @@ from typing import Union
 import numpy as np
 import torch
 from batchgenerators.dataloading.multi_threaded_augmenter import MultiThreadedAugmenter
-from batchgenerators.utilities.file_and_folder_operations import load_json, save_pickle, join, maybe_mkdir_p, subdirs
+from batchgenerators.utilities.file_and_folder_operations import load_json, join, maybe_mkdir_p, subdirs
 
 from nnunetv2.configuration import default_num_processes
 from nnunetv2.inference.export_prediction import convert_predicted_logits_to_segmentation_with_correct_shape
@@ -15,6 +15,7 @@ from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 from nnunetv2.utilities.file_path_utilities import check_workers_alive_and_busy
 from nnunetv2.utilities.helpers import empty_cache
 from nnunetv2.utilities.plans_handling.plans_handler import ConfigurationManager, PlansManager
+from nnunetv2.utilities.serialization import save_properties
 
 
 def export_prediction_from_logits_singleFiles(
@@ -44,7 +45,7 @@ def export_prediction_from_logits_singleFiles(
     if save_probabilities:
         segmentation_final, probabilities_final = ret
         np.savez_compressed(output_file_truncated + '.npz', probabilities=probabilities_final)
-        save_pickle(properties_dict, output_file_truncated + '.pkl')
+        save_properties(properties_dict, output_file_truncated)
         del probabilities_final, ret
     else:
         segmentation_final = ret

@@ -85,6 +85,31 @@ You generally do not need to rerun preprocessing for training-only changes such 
 }
 ```
 
+### Use an architecture from your own package
+
+`architecture.network_class_name` and the classes listed in `architecture._kw_requires_import` (`conv_op`,
+`norm_op`, `nonlin`, ...) are import paths. Plans files come with every shared model, and importing a module runs its
+code. So nnU-Net only imports these classes from torch, dynamic_network_architectures, nnunetv2, packages registered
+as nnU-Net plugins and packages that are already imported (by your trainer, for example), and only accepts
+`torch.nn.Module` classes.
+
+To use an architecture from your own package, register the package in its `pyproject.toml` and reinstall it
+(`pip install -e .` is enough):
+
+```toml
+[project.entry-points."nnunetv2.plugins"]
+my_package = "my_package"
+```
+
+The value is the package (or module) nnU-Net may import from, everything below it included. For code that is not
+installed as a package, list it in an environment variable instead (comma-separated):
+
+```bash
+export nnUNet_trusted_packages=my_package
+```
+
+Trusting a package means that plans files can create any `nn.Module` class in it, with arguments of their choosing.
+
 ## Related pages
 
 - [Train models](../how-to/train-models.md)

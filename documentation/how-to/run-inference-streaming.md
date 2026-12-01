@@ -47,9 +47,10 @@ identical. A notice printed at startup summarizes how the run predicts. In detai
     (the scipy resampler computes in float64, streaming in float32).
   - Resampling streaming cannot reproduce (e.g. cubic probability resampling) is replaced by plain trilinear;
     the runtime notice says so. `--force_trilinear` uses plain trilinear everywhere.
-- **Probabilities go to `.b2nd` files, not `.npz`.** `--save_probabilities` writes `<case>.b2nd` (+ `<case>.pkl`)
-  next to each segmentation, slice by slice during the prediction (see [Probability export](#probability-export)).
-  `nnUNetv2_ensemble` does not read these files; to ensemble configurations with it, use `nnUNetv2_predict`.
+- **Probabilities go to `.b2nd` files, not `.npz`.** `--save_probabilities` writes `<case>.b2nd` (+
+  `<case>_properties.json`) next to each segmentation, slice by slice during the prediction (see [Probability
+  export](#probability-export)). `nnUNetv2_ensemble` does not read these files; to ensemble configurations with it, use
+  `nnUNetv2_predict`.
 - **Single configuration**, but **fold ensembling is supported** (logits are averaged per slab). 2d and 3d
   configurations are both supported. Cascaded models (previous-stage predictions) are not supported.
 - **Region-based models are supported** (sigmoid outputs, `regions_class_order` in `dataset.json`, see
@@ -202,9 +203,9 @@ only (no optimizer state or training logs). Region-based models are not supporte
 
 `--save_probabilities` (`save_probabilities=True` in the Python API) writes the predicted probabilities (softmax over
 the classes, or the sigmoid of each region for region-based models) to `<case>.b2nd` next to the segmentation, plus
-`<case>.pkl` with the case's properties, as `nnUNetv2_predict` writes them. Each output slice is written as soon as it
-is final, so the full probability volume never exists in memory, only on disk. Without `--save_probabilities` none of
-this runs, and the segmentation is the same with and without it.
+`<case>_properties.json` with the case's properties, as `nnUNetv2_predict` writes them. Each output slice is written as
+soon as it is final, so the full probability volume never exists in memory, only on disk. Without `--save_probabilities`
+none of this runs, and the segmentation is the same with and without it.
 
 The file is a [blosc2](https://www.blosc.org/python-blosc2/) array of shape `(num_classes, *image_shape)`, in the axis
 order of the model's reader, i.e. the layout of the `probabilities` array in the `.npz` files of `nnUNetv2_predict`.
@@ -245,14 +246,15 @@ class_5 = arr[5].astype(np.float32) / scale                             # decomp
   segmentation array as nnU-Net's reader returns it (for `SimpleITKIO`, the order of `sitk.GetArrayFromImage`).
 - **Memory.** The whole volume as float32 needs `num_classes × voxels × 4` bytes, e.g. ~18 GB for 117 classes on a CT
   of 38 million voxels. Otherwise go class by class (`arr[c]`) or band by band (`arr[:, i0:i1]`).
-- **Geometry.** It is in `<case>.pkl`. nnU-Net's `write_seg` casts to `uint8`, so to write a probability map as an
-  image, set the geometry yourself. For `SimpleITKIO` (other readers keep it under other keys, e.g. `nibabel_stuff`):
+- **Geometry.** It is in `<case>_properties.json`. nnU-Net's `write_seg` casts to `uint8`, so to write a probability map
+  as an image, set the geometry yourself. For `SimpleITKIO` (other readers keep it under other keys, e.g.
+  `nibabel_stuff`):
 
 ```python
 import SimpleITK as sitk
-from batchgenerators.utilities.file_and_folder_operations import load_pickle
+from nnunetv2.utilities.serialization import load_properties
 
-geometry = load_pickle('OUTPUT_FOLDER/case.pkl')['sitk_stuff']
+geometry = load_properties('OUTPUT_FOLDER/case')['sitk_stuff']
 img = sitk.GetImageFromArray(class_5)
 img.SetSpacing(geometry['spacing'])
 img.SetOrigin(geometry['origin'])

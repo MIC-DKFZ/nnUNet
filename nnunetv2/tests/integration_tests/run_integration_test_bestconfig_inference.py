@@ -1,14 +1,14 @@
 import argparse
 
 import torch
-from batchgenerators.utilities.file_and_folder_operations import join, load_pickle
+from batchgenerators.utilities.file_and_folder_operations import join
 
 from nnunetv2.ensembling.ensemble import ensemble_folders
 from nnunetv2.evaluation.find_best_configuration import find_best_configuration, \
     dumb_trainer_config_plans_to_trained_models_dict
 from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 from nnunetv2.paths import nnUNet_raw, nnUNet_results
-from nnunetv2.postprocessing.remove_connected_components import apply_postprocessing_to_folder
+from nnunetv2.postprocessing.remove_connected_components import apply_postprocessing_to_folder, load_postprocessing
 from nnunetv2.utilities.dataset_name_id_conversion import maybe_convert_to_dataset_name
 from nnunetv2.utilities.file_path_utilities import get_output_folder
 
@@ -69,7 +69,7 @@ if __name__ == '__main__':
         folder_for_pp = output_folders[0]
 
     # apply postprocessing
-    pp_fns, pp_fn_kwargs = load_pickle(ret['best_model_or_ensemble']['postprocessing_file'])
+    pp_fns, pp_fn_kwargs = load_postprocessing(ret['best_model_or_ensemble']['postprocessing_file'])
     apply_postprocessing_to_folder(folder_for_pp, join(target_dir_base, 'ensemble_predictions_postprocessed'),
                                    pp_fns,
                                    pp_fn_kwargs, plans_file_or_dict=ret['best_model_or_ensemble']['some_plans_file'])

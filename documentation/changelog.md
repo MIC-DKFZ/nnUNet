@@ -1,11 +1,82 @@
 # Changes that affect custom trainers
 
+## No pickles: case properties are JSON files, older pickles are loaded restricted
+
+Loading a pickle can run any code the file contains, and nnU-Net's folders (preprocessed data, predictions, trained
+models) get shared. nnU-Net therefore writes no pickles anymore and loads the pickles of older versions only
+restricted. See [SECURITY.md](../SECURITY.md) for what nnU-Net considers safe to load.
+
+- **Case properties** (spacing, crop box, shapes, reader metadata) go to `<case>_properties.json` instead of
+  `<case>.pkl`: in preprocessed data, and next to exported probabilities (`nnUNetv2_predict --save_probabilities`,
+  `nnUNetv2_ensemble --save_npz`, the `.b2nd` files of streaming inference). The file is compact JSON in which tuples,
+  numpy scalars and arrays and dicts with non-string keys are tagged (the encoding checkpoints use for their non-tensor
+  data), so reading it returns the same dict, types included. One file per case as before, and on disk as small: the
+  current properties are 0.6-1 KB, so on usual file systems both formats take one 4 KB block. Writing
+  `<case>_properties.json` removes a `<case>.pkl` an older version left next to it (for example when predicting into
+  an old output folder), which would no longer match. If an older version writes a `<case>.pkl` next to a
+  `<case>_properties.json` later, the newer of the two is read.
+- **Postprocessing** is only written to `postprocessing.json`, which every nnU-Net v2 version has written next to
+  `postprocessing.pkl`. `nnUNetv2_apply_postprocessing` takes it with `-pp_file`; `-pp_pkl_file` still works as the old
+  name of the option, and a `postprocessing.pkl` passed to it is replaced by the `postprocessing.json` next to it.
+  `postprocessing_file` in `inference_information.json` (`nnUNetv2_find_best_configuration`) now names the
+  `postprocessing.json`. Only the functions in `POSTPROCESSING_FUNCTIONS`
+  (`nnunetv2/postprocessing/remove_connected_components.py`) are applied. `determine_postprocessing` deletes the
+  `postprocessing.pkl` of an older version in the folder it writes to, so the two cannot disagree.
+- **Older data keeps working**, without preprocessing or training again: `<case>.pkl`, `postprocessing.pkl` and `.pth`
+  checkpoints are loaded with a restricted unpickler that only rebuilds plain data and numpy arrays and scalars (and
+  tensors, for `.pth`). A file that asks for anything else is refused with an `UntrustedPickleError` that names what it
+  asked for. To load such a file anyway, if you trust it, set the environment variable `nnUNet_allow_unsafe_pickle=1`.
+  `.pth` checkpoints are loaded with `torch.load(weights_only=True)` from torch 2.6 on. Before 2.6 torch's restricted
+  loading can be tricked into running code (CVE-2025-32434), so there nnU-Net's own restricted unpickler does it, and
+  TorchScript archives and the pre-zip formats of torch < 1.6 (which nnU-Net v2 never wrote) are refused. Pretrained
+  nnssl weights (`nnUNetv2_preprocess_like_nnssl`, `nnUNetv2_plan_like_dynamic`, `nnUNetv2_train_pretrained`) are
+  loaded the same way.
+- **Plans files can only name `torch.nn.Module` classes** for the network (`network_class_name`) and for the
+  architecture arguments listed in `_kw_requires_import` (`conv_op`, `norm_op`, `nonlin`, ...), and only from torch,
+  dynamic_network_architectures, nnunetv2, packages registered as nnU-Net plugins, packages listed in the environment
+  variable `nnUNet_trusted_packages` or packages that are already imported, from no module whose name starts with `_`.
+  nnU-Net imports these names (which runs the module) and calls them with arguments from the plans, so in a shared
+  model anything else could run code (`"nonlin": "os.system"` with `"nonlin_kwargs": {"command": ...}`). Every plans
+  file nnU-Net generates names only such classes. Names that cannot be found are passed on as `None`, as before.
+- **Exported model zips** (`nnUNetv2_export_model_to_zip`) contain no `.pkl` files.
+- nnU-Net versions before this change cannot read preprocessed data or probability exports written by this version
+  (they look for `<case>.pkl`), and cannot apply postprocessing determined by it (no `postprocessing.pkl`).
+
+What custom code needs to know:
+
+- **Reading case properties.** Old: `load_pickle(join(folder, case + '.pkl'))`. New: `load_properties(join(folder,
+  case))` from `nnunetv2.utilities.serialization`, which reads `<case>_properties.json` and falls back to `<case>.pkl`.
+  Within nnU-Net, `nnUNetBaseDataset.get_properties(identifier)` does that.
+- **Writing case properties.** Old: `write_pickle(properties, output_filename_truncated + '.pkl')`. New:
+  `save_properties(properties, output_filename_truncated)`. Custom dataset classes whose `save_case` still writes a
+  `.pkl` keep working (it is read restricted), but should switch.
+- **Custom image readers** must return properties that are plain data: `None`, `bool`, `int`, `float`, `str`, lists,
+  tuples, dicts and numpy scalars and arrays of bool, int or float. Anything else raises a `ValueError` naming the
+  entries when the properties are written (preprocessing, probability export). Old `<case>.pkl` files whose properties
+  contain other objects are refused when read; set `nnUNet_allow_unsafe_pickle=1` if you trust them.
+- **Postprocessing.** Old: `load_pickle(postprocessing_pkl)`. New: `load_postprocessing(postprocessing_file)` from
+  `nnunetv2.postprocessing.remove_connected_components` (json, or a legacy pkl). `determine_postprocessing` returns
+  `pp_fns, pp_fn_kwargs` as before. Regions in the kwargs come back from JSON as lists, which select the same voxels as
+  the tuples.
+- **Custom architectures from plans** whose `_kw_requires_import` entries are not `nn.Module` classes (functions,
+  dtypes, ...) now raise a `ValueError`. Build such networks in your trainer (`build_network_architecture`). Classes
+  from your own package need it registered as a plugin or listed in `nnUNet_trusted_packages`, see
+  [plans-and-configuration.md](reference/plans-and-configuration.md#use-an-architecture-from-your-own-package). Old:
+  `pydoc.locate(name)` on a plans entry. New: `locate_module_class(name)` from
+  `nnunetv2.utilities.get_network_from_plans`.
+- `StreamingProbabilityWriter.pkl_path` is gone (the properties go to `output_file_truncated + '_properties.json'`).
+  The second argument of `extract_sampling_locations.extract_case` is the case's path without file ending
+  (`case_file_truncated`) instead of its `.pkl` (`pkl_file`).
+- Loading legacy `.pth` checkpoints yourself: `load_checkpoint_file` from `nnunetv2.utilities.checkpoints` (reads both
+  formats), or `torch_load_restricted(filename, map_location=...)` from `nnunetv2.utilities.serialization`.
+
 ## Streaming inference writes probabilities; nnU-Net requires blosc2 >= 4.15
 
 `nnUNetv2_predict_streaming --save_probabilities` and `save_probabilities=True` on the `nnUNetPredictorStreaming`
 `predict_*` methods write the predicted probabilities slice by slice to `<case>.b2nd` (a blosc2 array, `uint16`
 `p * 65535`; `--float32` / `probability_dtype = 'float32'` for lossless float32 probabilities, with a warning about file
-size and speed) plus `<case>.pkl`; see [streaming inference](how-to/run-inference-streaming.md#probability-export) and
+size and speed) plus `<case>_properties.json`; see
+[streaming inference](how-to/run-inference-streaming.md#probability-export) and
 `nnunetv2/inference/streaming_probabilities.py`. The new keyword arguments come last, so existing calls are unchanged;
 `_predict_and_export_streaming` and `_predict_case_2d` take an optional `probability_writer`, and
 `nnUNetPredictor.probabilities_file_ending` (`.npz`; `.b2nd` for the streaming predictor) names the file that
@@ -202,15 +273,15 @@ loading returns the same values with the same types. `nnunetv2/utilities/checkpo
   it, and the optimizer state is as large as the weights. Continuing a finished training for more epochs therefore
   starts with a fresh optimizer (nnU-Net prints a warning). `checkpoint_best` and `checkpoint_latest` keep everything.
 - **Old checkpoints keep working.** Everything that reads a checkpoint (inference, `--c`, `--val`, `--val_best`,
-  `-pretrained_weights`, export) reads both formats, and `.pth` files are loaded exactly as before. A checkpoint name
+  `-pretrained_weights`, export) reads both formats. `.pth` files are loaded with a restricted unpickler (see
+  "No pickles" above). A checkpoint name
   finds the file with the other extension if the named one does not exist, so the new default
   `-chk checkpoint_final.safetensors` finds the `checkpoint_final.pth` of an old model.
 - **Continuing an old training** loads its `.pth`. Whenever the trainer then writes `X.safetensors`, it deletes the
   `X.pth` next to it, the checkpoint the new file replaces.
 - **`nnUNetv2_convert_checkpoints_to_safetensors -i FOLDER`** converts the `.pth` checkpoints of finished trainings
   below `FOLDER`, verifies each new file against the `.pth`, and deletes the `.pth` unless `--keep_pth` is set.
-  `checkpoint_final` loses its optimizer state on the way. Only convert checkpoints you trust: loading a `.pth`
-  runs code.
+  `checkpoint_final` loses its optimizer state on the way.
 - nnU-Net versions before this change cannot read `.safetensors` checkpoints.
 
 What custom trainers and scripts need to know:

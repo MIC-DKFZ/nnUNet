@@ -140,7 +140,7 @@ def preprocess_dataset(dataset_id: int,
             preprocessor.show_progress_bar = show_progress_bar
         preprocessor.run(dataset_id, c, plans_identifier, num_processes=n)
 
-        # Foreground sampling locations are not part of the per-case pkl any more; they live in a compressed
+        # Foreground sampling locations are not part of the case properties any more; they live in a compressed
         # store per configuration folder. Building it only reads the segmentations, so it is cheap, and it can
         # be re-run at any time with nnUNetv2_extract_sampling_locations (no need to preprocess again).
         # num_processes is deliberately not `n`: that budget is tuned for RAM-hungry image preprocessing, while

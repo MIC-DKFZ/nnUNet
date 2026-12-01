@@ -3,12 +3,13 @@ from typing import Union, List
 import numpy as np
 import torch
 from acvl_utils.cropping_and_padding.bounding_boxes import insert_crop_into_image
-from batchgenerators.utilities.file_and_folder_operations import load_json, save_pickle
+from batchgenerators.utilities.file_and_folder_operations import load_json
 
 from nnunetv2.configuration import default_num_processes
 from nnunetv2.training.dataloading.nnunet_dataset import nnUNetDatasetBlosc2, comp_blosc2_params
 from nnunetv2.utilities.label_handling.label_handling import LabelManager
 from nnunetv2.utilities.plans_handling.plans_handler import PlansManager, ConfigurationManager
+from nnunetv2.utilities.serialization import save_properties
 
 
 def convert_predicted_logits_to_segmentation_with_correct_shape(predicted_logits: Union[torch.Tensor, np.ndarray],
@@ -100,7 +101,7 @@ def export_prediction_from_logits(predicted_array_or_file: Union[np.ndarray, tor
     if save_probabilities:
         segmentation_final, probabilities_final = ret
         np.savez_compressed(output_file_truncated + '.npz', probabilities=probabilities_final)
-        save_pickle(properties_dict, output_file_truncated + '.pkl')
+        save_properties(properties_dict, output_file_truncated)
         del probabilities_final, ret
     else:
         segmentation_final = ret

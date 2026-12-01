@@ -17,6 +17,7 @@ from nnunetv2.utilities.checkpoints import CHECKPOINT_EXTENSION, find_checkpoint
     resolve_checkpoint_file
 from nnunetv2.utilities.dataset_name_id_conversion import maybe_convert_to_dataset_name
 from nnunetv2.utilities.find_objects import recursive_find_trainer_class_by_name
+from nnunetv2.utilities.serialization import torch_load_restricted
 from torch.backends import cudnn
 import torch
 
@@ -108,8 +109,8 @@ def _stored_epoch(checkpoint_file: str) -> Optional[int]:
         if checkpoint_file.endswith(CHECKPOINT_EXTENSION):
             epoch = read_checkpoint_metadata(checkpoint_file).get('current_epoch')
         else:
-            # mmap: the tensors are mapped, not read. Loading a .pth runs code, but this is the file we will load anyway
-            epoch = torch.load(checkpoint_file, map_location='cpu', weights_only=False, mmap=True).get('current_epoch')
+            # mmap: the tensors are mapped, not read
+            epoch = torch_load_restricted(checkpoint_file, map_location='cpu', mmap=True).get('current_epoch')
         return None if epoch is None else int(epoch)
     except Exception:
         return None

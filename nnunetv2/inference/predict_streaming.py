@@ -555,8 +555,8 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         Preprocess a single image (in the nnU-Net expected axis ordering, see nnUNetPredictor.predict_single_npy_array)
         and run the streaming inference pipeline. If output_file_truncated is given the segmentation is written
         (file ending appended automatically), otherwise the segmentation (numpy, original orientation) is returned.
-        save_probabilities (needs output_file_truncated): also write output_file_truncated + '.b2nd' / '.pkl'
-        (streaming_probabilities.py).
+        save_probabilities (needs output_file_truncated): also write output_file_truncated + '.b2nd' /
+        '_properties.json' (streaming_probabilities.py).
         """
         return self.predict_single_case_streaming((input_image, image_properties), load_npy_case, output_file_truncated,
                                                   slab_axis=slab_axis, ring_dtype=ring_dtype,
@@ -579,8 +579,8 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         (warm_up); timings 'gpu_ready' and 'wait_for_preprocessing' show which of the two was waited for.
         quiet silences the predictor's own messages, not those of load_fn and export_fn (as in batch prediction, where
         they run in the worker processes).
-        save_probabilities: also write the probabilities to output + '.b2nd' (+ '.pkl'; output must be a str) from
-        the GPU pass, plane by plane (streaming_probabilities.py); 'predict' then includes writing them.
+        save_probabilities: also write the probabilities to output + '.b2nd' (+ '_properties.json'; output must be a
+        str) from the GPU pass, plane by plane (streaming_probabilities.py); 'predict' then includes writing them.
         """
         assert on_error in ('raise', 'skip'), f"on_error must be 'raise' or 'skip', got {on_error!r}"
         self._check_probability_outputs(save_probabilities, [output])
@@ -748,8 +748,8 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         Per-item stage timings (seconds: 'load_and_preprocess', 'predict', 'export') go to last_case_timings.
         progress_callback(event, index, total), event in 'preprocessed', 'predicted', 'exported', 'failed', is called
         in this process - for 'exported' of pooled exports from a background thread of it; total may be None.
-        save_probabilities: each item's probabilities go to its 'ofile' + '.b2nd' (+ '.pkl'), written during the GPU
-        pass in this process (streaming_probabilities.py); every item needs an ofile (str).
+        save_probabilities: each item's probabilities go to its 'ofile' + '.b2nd' (+ '_properties.json'), written
+        during the GPU pass in this process (streaming_probabilities.py); every item needs an ofile (str).
         """
         assert on_error in ('raise', 'skip'), f"on_error must be 'raise' or 'skip', got {on_error!r}"
         with self._quiet(), self._cache_emptied_after():
@@ -1030,7 +1030,8 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
                                      save_probabilities: bool = False):
         """
         Streaming counterpart of predict_from_files for a single model (no cascades). save_probabilities writes
-        <case>.b2nd + <case>.pkl next to each segmentation (streaming_probabilities.py; not .npz as predict_from_files).
+        <case>.b2nd + <case>_properties.json next to each segmentation (streaming_probabilities.py; not .npz as
+        predict_from_files).
 
         Preprocessing runs in the persistent background workers, the GPU performs the fused sliding-window + resample +
         argmax pass, and writing the finished segmentations to disk is offloaded to the persistent export pool
@@ -1211,8 +1212,8 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
 
     def _predict_case(self, data: torch.Tensor, properties: dict, slab_axis: Union[int, None], ring_dtype: torch.dtype,
                       probabilities_file: Optional[str] = None):
-        """_predict_and_export_streaming, writing the probabilities to probabilities_file + '.b2nd' (+ '.pkl') if
-        given (save_probabilities). A failed case leaves no probability file behind."""
+        """_predict_and_export_streaming, writing the probabilities to probabilities_file + '.b2nd'
+        (+ '_properties.json') if given (save_probabilities). A failed case leaves no probability file behind."""
         if probabilities_file is None:
             return self._predict_and_export_streaming(data, properties, slab_axis=slab_axis, ring_dtype=ring_dtype)
         writer = StreamingProbabilityWriter(probabilities_file, self.label_manager, properties,
@@ -1713,9 +1714,10 @@ def predict_entry_point_streaming():
                              'themselves are always taken from the checkpoint.')
     parser.add_argument('--save_probabilities', action='store_true',
                         help='Also export the predicted class probabilities (region probabilities for region-based '
-                             'models), as <case>.b2nd + <case>.pkl next to each segmentation instead of the .npz '
-                             'nnUNetv2_predict writes. The .b2nd file is a blosc2 array of shape (C, *image shape) '
-                             'with uint16 values p * 65535 (absolute error <= 7.6e-6), written plane by plane during '
+                             'models), as <case>.b2nd + <case>_properties.json next to each segmentation instead of '
+                             'the .npz nnUNetv2_predict writes. The .b2nd file is a blosc2 array of shape '
+                             '(C, *image shape) with uint16 values p * 65535 (absolute error <= 7.6e-6), written plane '
+                             'by plane during '
                              'prediction, so the full probability volume is never held in memory. Read it with '
                              'nnunetv2.inference.streaming_probabilities.open_streamed_probabilities or '
                              'load_streamed_probabilities. Needs blosc2 >= 4.15.')

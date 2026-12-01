@@ -45,8 +45,10 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import blosc2
 import numpy as np
-from batchgenerators.utilities.file_and_folder_operations import isdir, isfile, join, load_json, load_pickle, \
-    maybe_mkdir_p, save_json
+from batchgenerators.utilities.file_and_folder_operations import isdir, isfile, join, load_json, maybe_mkdir_p, \
+    save_json
+
+from nnunetv2.utilities.serialization import load_properties
 
 # the store lives in this subdirectory of the preprocessed configuration folder
 FG_SAMPLING_DIRNAME = 'fg_sampling'
@@ -320,11 +322,12 @@ class LegacyForegroundLocations(ForegroundLocationsBase):
 
     def _get(self, identifier: str) -> Dict[ClassKey, np.ndarray]:
         if identifier != self._cached_identifier:
-            props = load_pickle(join(self.folder, identifier + '.pkl'))
+            props = load_properties(join(self.folder, identifier))
             if 'class_locations' not in props:
                 raise RuntimeError(
-                    f'{identifier}.pkl in {self.folder} contains neither a foreground sampling location store nor '
-                    f'the legacy class_locations entry. Run nnUNetv2_extract_sampling_locations for this dataset.')
+                    f'{self.folder} has no foreground sampling location store, and the properties of {identifier} '
+                    f'have no legacy class_locations entry. Run nnUNetv2_extract_sampling_locations for this '
+                    f'dataset.')
             self._cached = props['class_locations']
             self._cached_identifier = identifier
         return self._cached

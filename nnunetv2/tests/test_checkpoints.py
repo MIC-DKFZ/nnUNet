@@ -22,6 +22,7 @@ from nnunetv2.utilities import checkpoints, convert_checkpoints
 from nnunetv2.utilities.checkpoints import assert_checkpoints_equal, find_checkpoint_file, load_checkpoint_file, \
     load_network_weights, read_checkpoint_metadata, resolve_checkpoint_file, save_checkpoint_file, \
     without_training_state
+from nnunetv2.utilities.serialization import UNSAFE_PICKLE_ENV_VAR, UntrustedPickleError
 
 
 def _unet_kwargs(norm):
@@ -621,10 +622,15 @@ class TestConverter(_TmpDirTestCase):
                 convert_checkpoints.convert_checkpoint(pth)
         self.assertEqual(os.listdir(fold), ['checkpoint_best.pth'])
 
+        # a custom object: refused when loading, and, if the user allows loading it, when saving
         ckpt['init_args']['something'] = _Unpicklable()
         torch.save(ckpt, pth)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(UntrustedPickleError):
             convert_checkpoints.convert_checkpoint(pth)
+        self.assertEqual(os.listdir(fold), ['checkpoint_best.pth'])
+        with mock.patch.dict(os.environ, {UNSAFE_PICKLE_ENV_VAR: '1'}):
+            with self.assertRaises(ValueError):
+                convert_checkpoints.convert_checkpoint(pth)
         self.assertEqual(os.listdir(fold), ['checkpoint_best.pth'])
 
     def test_read_back_never_falls_back_to_the_pth(self):

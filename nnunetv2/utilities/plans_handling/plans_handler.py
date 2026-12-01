@@ -81,8 +81,8 @@ class ConfigurationManager(object):
                         "inplace": True
                     }
                 },
-                # these need to be imported with locate in order to use them:
-                # `conv_op = pydoc.locate(architecture_kwargs['conv_op'])`
+                # these need to be imported in order to use them:
+                # `conv_op = locate_module_class(architecture_kwargs['conv_op'])` (get_network_from_plans.py)
                 "_kw_requires_import": [
                     "conv_op",
                     "norm_op",

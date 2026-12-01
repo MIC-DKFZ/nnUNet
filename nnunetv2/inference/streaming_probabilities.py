@@ -7,7 +7,7 @@ nonlinearity: softmax, or sigmoid for region models) are converted on the device
 written by a background thread into an on-disk blosc2 array. The full volume only ever exists on disk. Without
 save_probabilities none of this runs.
 
-File format: <output>.b2nd, next to <output>.pkl (the case's properties, as nnUNetv2_predict writes them)
+File format: <output>.b2nd, next to <output>_properties.json (the case's properties, as nnUNetv2_predict writes them)
   - a blosc2 NDArray of shape (C, *image shape): channels (classes, or regions for region models) first, then the image
     axes in the order of the model's reader, i.e. the layout of the 'probabilities' array in the .npz files that
     nnUNetv2_predict --save_probabilities writes. Outside the cropped region it holds what nnU-Net exports there
@@ -45,10 +45,10 @@ from typing import List, Sequence, Union
 import blosc2
 import numpy as np
 import torch
-from batchgenerators.utilities.file_and_folder_operations import save_pickle
 
 from nnunetv2.training.dataloading.foreground_locations import MMAP_KWARGS
 from nnunetv2.utilities.label_handling.label_handling import LabelManager
+from nnunetv2.utilities.serialization import save_properties
 
 PROBABILITIES_FILE_ENDING = '.b2nd'
 PROBABILITY_SCALE = 65535
@@ -128,7 +128,7 @@ class StreamingProbabilityWriter:
             warnings.warn(FLOAT32_WARNING, stacklevel=2)
         self.path = output_file_truncated + PROBABILITIES_FILE_ENDING
         self.tmp_path = output_file_truncated + '.partial' + PROBABILITIES_FILE_ENDING
-        self.pkl_path = output_file_truncated + '.pkl'
+        self.output_file_truncated = output_file_truncated
         self.label_manager = label_manager
         self.properties = properties
         self.transpose_backward = [int(i) for i in transpose_backward]
@@ -291,8 +291,9 @@ class StreamingProbabilityWriter:
 
     @torch.inference_mode()
     def close(self):
-        """Write the remaining rows, wait for the writer, write the case's properties (<output>.pkl, as nnUNetv2_predict
-        does) and finalize the file (rename from its .partial name). Aborts itself if any of that fails."""
+        """Write the remaining rows, wait for the writer, write the case's properties (<output>_properties.json, as
+        nnUNetv2_predict does) and finalize the file (rename from its .partial name). Aborts itself if any of that
+        fails."""
         assert self.array is not None, 'the streaming pass did not begin() this writer'
         try:
             if self.row0 is not None:
@@ -305,7 +306,7 @@ class StreamingProbabilityWriter:
                 'format': FORMAT_NAME, 'version': FORMAT_VERSION, 'dtype': self.dtype, 'scale': self.scale,
                 'nonlinearity': 'sigmoid' if self.label_manager.has_regions else 'softmax'}
             self.array = None                       # closes the file
-            save_pickle(self.properties, self.pkl_path)
+            save_properties(self.properties, self.output_file_truncated)
             os.replace(self.tmp_path, self.path)
         except BaseException:
             self.abort()

@@ -17,6 +17,7 @@ from nnunetv2.utilities.helpers import empty_cache, dummy_context, set_default_i
 from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
 from nnunetv2.utilities.label_handling.label_handling import determine_num_input_channels
 from nnunetv2.utilities.load_weights_utils import *
+from nnunetv2.utilities.serialization import torch_load_restricted
 warmup_stages = Literal["warmup_all", "warmup_decoder", "train_all", "train_decoder"]
 from nnunetv2.training.nnUNetTrainer.pretraining.pretrainedTrainer import PretrainedTrainer
 
@@ -161,7 +162,7 @@ class DynamicPretrainedTrainer(PretrainedTrainer):
         key_to_encoder = network.key_to_encoder
         key_to_stem = network.key_to_stem
 
-        ckp = torch.load(pretrained_weights_path, weights_only=True)
+        ckp = torch_load_restricted(pretrained_weights_path)
         pre_train_statedict: dict[str, torch.Tensor] = ckp["network_weights"]
 
         # Extract adaptation plan from checkpoint if available

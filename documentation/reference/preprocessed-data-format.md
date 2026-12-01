@@ -10,7 +10,7 @@ and in particular how foreground sampling locations are stored.
 | --- | --- |
 | `<case>.b2nd` | Preprocessed image data, `(c, x, y, z)` float32, blosc2 |
 | `<case>_seg.b2nd` | Preprocessed segmentation, `(1, x, y, z)`, blosc2 |
-| `<case>.pkl` | Case properties: `spacing`, `shape_before_cropping`, `bbox_used_for_cropping`, `shape_after_cropping_and_before_resampling`, reader metadata, and `present_labels` |
+| `<case>_properties.json` | Case properties: `spacing`, `shape_before_cropping`, `bbox_used_for_cropping`, `shape_after_cropping_and_before_resampling`, reader metadata, and `present_labels`. Read them with `nnunetv2.utilities.serialization.load_properties` (see below) |
 | `fg_sampling/` | The foreground sampling location store, shared by all cases (see below) |
 
 `present_labels` is the sorted list of label values that occur in the stored segmentation. It is
@@ -22,6 +22,13 @@ when none of its labels are present), and the migration pass reads it from the p
 
 The store lives in its own subdirectory. Nothing that scans a configuration folder for cases sees
 it, so case names are unconstrained.
+
+The properties file is compact JSON in which the types JSON has no notion of (tuples, numpy scalars
+and arrays, dicts with non-string keys) are tagged, e.g. `{"$type": "tuple", "items": [365, 512, 512]}`,
+so `load_properties` returns exactly the dict preprocessing stored, types included. Any JSON parser can
+read the file. Data preprocessed by older nnU-Net versions has a `<case>.pkl` instead; `load_properties`
+reads it too, with a restricted unpickler that only rebuilds plain data and numpy arrays (see
+[SECURITY.md](../../SECURITY.md)).
 
 ## Foreground sampling locations
 
@@ -78,7 +85,7 @@ fg.sample('case_042', 1)                      # one random (x, y, z), no channel
 fg.all_locations('case_042', 1)               # all of them as (N, 3) — for inspection, not training
 ```
 
-`load_case()` returns `(data, seg, seg_prev)` and deliberately does **not** read the `.pkl`. Use
+`load_case()` returns `(data, seg, seg_prev)` and deliberately does **not** read the case properties. Use
 `ds.get_properties(identifier)` when you need the case properties (validation and export do), and
 `ds.get_shape(identifier)` when all you need is the spatial shape — that reads only the array
 header.
@@ -104,7 +111,8 @@ example after changing the sampling logic. On Hippocampus (260 cases) it takes a
 **Datasets preprocessed with an older nnU-Net keep working.** If no store is found, nnU-Net falls
 back to reading `class_locations` from the per-case `.pkl` files and prints a one-time notice.
 You do not need to preprocess again — running `nnUNetv2_extract_sampling_locations` migrates the
-dataset in place. Re-running preprocessing also works and additionally shrinks the `.pkl` files.
+dataset in place. Re-running preprocessing also works and additionally replaces the `.pkl` files with small
+`<case>_properties.json` files.
 
 ## Why this format
 

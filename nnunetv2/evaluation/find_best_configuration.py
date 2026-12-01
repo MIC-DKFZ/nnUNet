@@ -172,7 +172,7 @@ def find_best_configuration(dataset_name_or_id,
         'best_model_or_ensemble': {
             'result_on_crossval_pre_pp': all_results[best_key]["result"],
             'result_on_crossval_post_pp': load_json(join(all_results[best_key]['source'], 'postprocessed', 'summary.json'))['foreground_mean']['Dice'],
-            'postprocessing_file': join(all_results[best_key]['source'], 'postprocessing.pkl'),
+            'postprocessing_file': join(all_results[best_key]['source'], 'postprocessing.json'),
             'some_plans_file': join(all_results[best_key]['source'], 'plans.json'),
             # just needed for label handling, can
             # come from any of the ensemble members (if any)
@@ -237,7 +237,8 @@ def print_inference_instructions(inference_info_dict: dict, instructions_file: s
 
     _print_and_maybe_write_to_file("\n***Once inference is completed, run postprocessing like this:***\n")
     _print_and_maybe_write_to_file(f"nnUNetv2_apply_postprocessing -i OUTPUT_FOLDER -o OUTPUT_FOLDER_PP "
-          f"-pp_pkl_file {inference_info_dict['best_model_or_ensemble']['postprocessing_file']} -np {default_num_processes} "
+          f"-pp_file {inference_info_dict['best_model_or_ensemble']['postprocessing_file']} "
+          f"-np {default_num_processes} "
           f"-plans_json {inference_info_dict['best_model_or_ensemble']['some_plans_file']}")
 
 

@@ -7,12 +7,13 @@ from typing import Optional, Sequence, Tuple
 
 import blosc2
 import numpy as np
-from batchgenerators.utilities.file_and_folder_operations import join, load_pickle, isfile, write_pickle, subfiles
+from batchgenerators.utilities.file_and_folder_operations import join, isfile, subfiles
 
 from nnunetv2.configuration import default_num_processes
 from nnunetv2.training.dataloading.foreground_locations import (
     MMAP_KWARGS, ForegroundLocationsBase, announce_missing_store, get_foreground_locations)
 from nnunetv2.training.dataloading.utils import unpack_dataset
+from nnunetv2.utilities.serialization import load_properties, save_properties
 
 # Read-ahead threads per process for blosc2 versions that have read-ahead (blosc2.set_prefetch)
 BLOSC2_READ_AHEAD_THREADS = 4
@@ -299,7 +300,8 @@ class nnUNetBaseDataset(ABC):
     def foreground_locations(self) -> ForegroundLocationsBase:
         """
         Access to the foreground sampling locations of this dataset. Backed by the compressed store if one is
-        present, otherwise by the legacy class_locations entries in the per-case pkl files.
+        present, otherwise by the legacy class_locations entries in the per-case pkl files of older nnU-Net
+        versions.
         """
         if self._foreground_locations is None:
             self._foreground_locations = get_foreground_locations(self.source_folder)
@@ -319,7 +321,7 @@ class nnUNetBaseDataset(ABC):
 
     def get_properties(self, identifier) -> dict:
         """Case properties (spacing, cropping bbox, shapes, ...). Needed for validation/export, not for training."""
-        return load_pickle(join(self.source_folder, identifier + '.pkl'))
+        return load_properties(join(self.source_folder, identifier))
 
     def get_shape(self, identifier) -> Tuple[int, ...]:
         """
@@ -392,7 +394,7 @@ class nnUNetDatasetNumpy(nnUNetBaseDataset):
             output_filename_truncated: str
     ):
         np.savez_compressed(output_filename_truncated + '.npz', data=data, seg=seg)
-        write_pickle(properties, output_filename_truncated + '.pkl')
+        save_properties(properties, output_filename_truncated)
 
     @staticmethod
     def save_seg(
@@ -547,7 +549,7 @@ class nnUNetDatasetBlosc2(nnUNetBaseDataset):
         write_b2nd(data, output_filename_truncated + '.b2nd', chunks, blocks, cparams)
         write_b2nd(seg, output_filename_truncated + '_seg.b2nd', chunks_seg, blocks_seg, cparams_seg)
 
-        write_pickle(properties, output_filename_truncated + '.pkl')
+        save_properties(properties, output_filename_truncated)
 
     @staticmethod
     def save_seg(
@@ -585,11 +587,9 @@ file_ending_dataset_mapping = {
 
 
 def infer_dataset_class(folder: str) -> Union[Type[nnUNetDatasetBlosc2], Type[nnUNetDatasetNumpy]]:
+    # case properties (json, or pkl from older nnU-Net versions) and unpacked arrays (npy) exist in both variants
     file_endings = set([os.path.basename(i).split('.')[-1] for i in subfiles(folder, join=False)])
-    if 'pkl' in file_endings:
-        file_endings.remove('pkl')
-    if 'npy' in file_endings:
-        file_endings.remove('npy')
+    file_endings -= {'json', 'pkl', 'npy'}
     assert len(file_endings) == 1, (f'Found more than one file ending in the folder {folder}. '
                                     f'Unable to infer nnUNetDataset variant!')
     return file_ending_dataset_mapping[list(file_endings)[0]]

@@ -18,8 +18,8 @@ class nnUNetTrainerBN(nnUNetTrainer):
             raise RuntimeError("'norm_op' not found in arch_init_kwargs. This does not look like an architecture "
                                "I can hack BN into. This trainer only works with default nnU-Net architectures.")
 
-        from pydoc import locate
-        conv_op = locate(arch_init_kwargs['conv_op'])
+        from nnunetv2.utilities.get_network_from_plans import locate_module_class
+        conv_op = locate_module_class(arch_init_kwargs['conv_op'])
         bn_class = get_matching_batchnorm(conv_op)
         arch_init_kwargs['norm_op'] = bn_class.__module__ + '.' + bn_class.__name__
         arch_init_kwargs['norm_op_kwargs'] = {'eps': 1e-5, 'affine': True}
