@@ -235,7 +235,16 @@ def determine_postprocessing(folder_predictions: str,
                 baseline_results = load_summary_json(join(source, 'summary.json'))
                 pp_results = load_summary_json(join(output_here, 'summary.json'))
                 do_this = pp_results['mean'][label_or_region]['Dice'] > baseline_results['mean'][label_or_region]['Dice']
-                if do_this:
+                # removed components are set to background, so with regions they also leave every other region that
+                # contains one of their labels. Same defensive rule as above: don't do it if any class/region gets worse
+                worse = [k for k in pp_results['mean'].keys()
+                         if pp_results['mean'][k]['Dice'] < baseline_results['mean'][k]['Dice']]
+                if do_this and len(worse) > 0:
+                    print(f'Removing all but the largest component for {label_or_region} improved its Dice but made '
+                          f'{worse} worse, so it is not used. '
+                          f'Dice before: {round(baseline_results["mean"][label_or_region]["Dice"], 5)} '
+                          f'after: {round(pp_results["mean"][label_or_region]["Dice"], 5)}')
+                elif do_this:
                     print(f'Results were improved by removing all but the largest component for {label_or_region}. '
                           f'Dice before: {round(baseline_results["mean"][label_or_region]["Dice"], 5)} '
                           f'after: {round(pp_results["mean"][label_or_region]["Dice"], 5)}')
