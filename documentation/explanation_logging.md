@@ -57,6 +57,7 @@ Notes:
 
 - `nnUNet_wandb_enabled` accepts `0/1` and `false/true` (case-insensitive). Other values raise an error.
 - When resuming (`--c`), W&B resume metadata in `fold_x/wandb/latest-run` is reused and duplicate older steps are skipped.
+- With multi-GPU (DDP) training, only global rank 0 logs to W&B, so one training is one W&B run.
 
 ## How to integrate a custom logger
 
@@ -84,7 +85,10 @@ class MyLogger:
         ...
 ```
 
-Then register it in `MetaLogger.__init__` (for example behind an env var switch), similar to how `WandbLogger` is added.
+Then register it in `MetaLogger.__init__` (for example behind an env var switch), similar to how `WandbLogger` is added,
+and create it only when `external_loggers` is True, as `WandbLogger` is. In DDP training the trainer passes
+`external_loggers=False` on every rank but global rank 0, so that one training is one run and only one process
+writes your logger's files.
 
 Important integration detail:
 
