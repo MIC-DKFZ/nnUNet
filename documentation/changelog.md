@@ -1,5 +1,12 @@
 # Changes that affect custom trainers
 
+## DDP: W&B runs on global rank 0 only
+
+With `nnUNet_wandb_enabled=1`, `nnUNetTrainer` now creates the W&B logger on global rank 0 only
+(`MetaLogger(..., external_loggers=self.global_rank == 0)`). Before, every rank started its own run. A custom trainer
+that uses W&B directly on every rank (`wandb.log(...)`, or the loggers in `self.logger.loggers`) now fails on the
+other ranks: guard that code with `if self.global_rank == 0:`. Nothing changes without DDP.
+
 ## No pickles: case properties are JSON files, older pickles are loaded restricted
 
 Loading a pickle can run any code the file contains, and nnU-Net's folders (preprocessed data, predictions, trained
