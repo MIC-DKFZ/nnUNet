@@ -216,6 +216,15 @@ class ExperimentPlanner(object):
         if self.suppress_transpose:
             return [0, 1, 2], [0, 1, 2]
 
+        # 2D data: an axis of size 1 in every case is the slice axis and comes first. The spacing rule below can leave
+        # it in place for 2D images stored as 3D files (sagittal or coronal slices, (H, W, 1) arrays)
+        shapes = np.vstack(self.dataset_fingerprint['shapes_after_crop'])
+        singleton_axes = np.flatnonzero(np.all(shapes == 1, axis=0))
+        if len(singleton_axes) == 1:
+            transpose_forward = [int(singleton_axes[0])] + [i for i in range(3) if i != singleton_axes[0]]
+            transpose_backward = [transpose_forward.index(i) for i in range(3)]
+            return transpose_forward, transpose_backward
+
         # todo we should use shapes for that as well. Not quite sure how yet
         target_spacing = self.determine_fullres_target_spacing()
 
@@ -441,8 +450,10 @@ class ExperimentPlanner(object):
 
         approximate_n_voxels_dataset = float(np.prod(new_median_shape_transposed, dtype=np.float64) *
                                              self.dataset_json['numTraining'])
-        # only run 3d if this is a 3d dataset
-        if new_median_shape_transposed[0] != 1:
+        # only run 3d if this is a 3d dataset. Check the shapes before resampling: 2D images with different pixel
+        # spacings get different placeholder spacings along the slice axis, so the resampled median can be 2
+        is_2d = np.all(np.vstack(self.dataset_fingerprint['shapes_after_crop'])[:, transpose_forward[0]] == 1)
+        if new_median_shape_transposed[0] != 1 and not is_2d:
             plan_3d_fullres = self.get_plans_for_configuration(fullres_spacing_transposed,
                                                                new_median_shape_transposed,
                                                                self.generate_data_identifier('3d_fullres'),
@@ -563,6 +574,19 @@ class ExperimentPlanner(object):
             for c in plans['configurations'].keys():
                 if c in old_configurations.keys():
                     del (old_configurations[c])
+            if '3d_fullres' not in plans['configurations']:
+                # 2D data. Older versions could plan 3d configurations for it, don't keep them
+                stale = [c for c in ('3d_fullres', '3d_lowres', '3d_cascade_fullres') if c in old_configurations]
+                if len(stale) > 0:
+                    print(f"WARNING: this dataset is planned as 2D data, the 3d configurations of the existing plans "
+                          f"file are not kept: {stale}")
+                for c in stale:
+                    del (old_configurations[c])
+            if len(old_configurations) > 0 and \
+                    [int(i) for i in old_plans['transpose_forward']] != [int(i) for i in plans['transpose_forward']]:
+                print(f"WARNING: transpose_forward changed from {old_plans['transpose_forward']} to "
+                      f"{plans['transpose_forward']}. These configurations of the existing plans file are kept but "
+                      f"were planned for the old axis order: {list(old_configurations.keys())}")
             plans['configurations'].update(old_configurations)
 
         maybe_mkdir_p(join(nnUNet_preprocessed, self.dataset_name))

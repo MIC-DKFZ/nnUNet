@@ -1,5 +1,23 @@
 # Changes that affect custom trainers
 
+## Planning: 2D data gets 2D plans only
+
+When exactly one axis has size 1 in every case (after cropping to the nonzero region), the dataset is planned as 2D
+data: `determine_transpose` puts that axis first wherever it is stored, and `plan_experiment` plans no 3d
+configurations for it. Before, a size 1 axis read last or in the middle (sagittal or coronal slices, `(H, W, 1)` arrays
+written with SimpleITK's `GetImageFromArray`) stayed in place, and 2D images with different pixel spacings could get a
+3d_fullres configuration in which some cases are two slices thick. All other datasets get the same plans as before.
+With `suppress_transpose` the axis order stays as it is.
+
+- Plans that exist are not changed. Re-planning a 2D dataset in place no longer keeps the 3d_fullres, 3d_lowres and
+  3d_cascade_fullres of the existing plans file (`save_plans`, with a warning). Other configurations are kept as
+  before; if `transpose_forward` changed, `save_plans` warns that they were planned for the old axis order. Preprocess
+  again after re-planning: data preprocessed with the old plans is in the old axis order.
+- In a custom planner, `determine_transpose` returns before calling `determine_fullres_target_spacing` for these
+  datasets, so neither that method nor `overwrite_target_spacing` decides their transpose anymore. A planner that
+  replaces `determine_transpose`, `plan_experiment` or `save_plans` does not get the corresponding part of the
+  change.
+
 ## DDP: W&B runs on global rank 0 only
 
 With `nnUNet_wandb_enabled=1`, `nnUNetTrainer` now creates the W&B logger on global rank 0 only
