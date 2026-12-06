@@ -73,7 +73,7 @@ class TestBlosc2SaveCase(unittest.TestCase):
         data, seg = _case()
         with TemporaryDirectory() as d:
             _save_case(data, seg, d)
-            self.assertEqual(sorted(os.listdir(d)), ['c.b2nd', 'c.pkl', 'c_seg.b2nd'])
+            self.assertEqual(sorted(os.listdir(d)), ['c.b2nd', 'c_properties.json', 'c_seg.b2nd'])
             loaded_data, loaded_seg, _ = nnUNetDatasetBlosc2(d).load_case('c')
             np.testing.assert_array_equal(loaded_data[:], data)
             np.testing.assert_array_equal(loaded_seg[:], seg)
@@ -113,7 +113,7 @@ class TestBlosc2SaveCase(unittest.TestCase):
                     self.assertEqual(cm.exception.errno, errno.EDQUOT)
                     files = os.listdir(d)
                     self.assertNotIn(failing_file, files)
-                    self.assertNotIn('c.pkl', files)
+                    self.assertNotIn('c_properties.json', files)
                     self.assertEqual([f for f in files if f.endswith('.tmp')], [])
 
     def test_failed_fsync_raises_and_leaves_no_file(self):

@@ -31,7 +31,7 @@ keywords = [
 ]
 dependencies = [
     "torch>=2.1.2,!=2.9.*",
-    "acvl-utils>=0.2.6,<0.3",  # 0.3 may bring breaking changes. Careful!
+    "acvl-utils>=0.2.8,<0.3",  # 0.3 may bring breaking changes. Careful!
     "dynamic-network-architectures>=0.4.4,<0.5",
     "tqdm",
     "scipy",
@@ -49,7 +49,7 @@ dependencies = [
     "seaborn",
     "imagecodecs",
     "yacs",
-    "batchgeneratorsv2>=0.3.8",
+    "batchgeneratorsv2>=0.3.9",
     "einops",
     "blosc2>=4.15.0",
     "safetensors>=0.4.0",

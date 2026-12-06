@@ -51,6 +51,10 @@ def hex_to_rgb(hex: str):
     return tuple(int(hex[i:i + 2], 16) for i in (0, 2, 4))
 
 
+def _positive_or_one(value):
+    return value if value > 0 else 1
+
+
 def generate_overlay(input_image: np.ndarray, segmentation: np.ndarray, mapping: dict = None,
                      color_cycle: Tuple[str, ...] = color_cycle,
                      overlay_intensity: float = 0.6):
@@ -59,7 +63,8 @@ def generate_overlay(input_image: np.ndarray, segmentation: np.ndarray, mapping:
 
     Segmentation must be label map of same shape as image (w/o color channels)
 
-    mapping can be label_id -> idx_in_cycle or None
+    mapping can be label_id -> idx_in_cycle or None. Indices beyond the end of color_cycle wrap around its entries
+    after the first one (the first one is used for the background)
 
     returned image is scaled to [0, 255] (uint8)!!!
     """
@@ -71,16 +76,16 @@ def generate_overlay(input_image: np.ndarray, segmentation: np.ndarray, mapping:
     elif image.ndim == 3:
         if image.shape[2] == 1:
             image = np.tile(image, (1, 1, 3))
-        else:
+        elif image.shape[2] != 3:
             raise RuntimeError(f'if 3d image is given the last dimension must be the color channels (3 channels). '
                                f'Only 2D images are supported. Your image shape: {image.shape}')
     else:
         raise RuntimeError("unexpected image shape. only 2D images and 2D images with color channels (color in "
                            "last dimension) are supported")
 
-    # rescale image to [0, 255]
+    # rescale image to [0, 255]. A constant image (e.g. an empty slice) stays 0 instead of becoming 0 / 0 = NaN
     image = image - image.min()
-    image = image / image.max() * 255
+    image = image / _positive_or_one(image.max()) * 255
 
     # create output
     if mapping is None:
@@ -88,10 +93,15 @@ def generate_overlay(input_image: np.ndarray, segmentation: np.ndarray, mapping:
         mapping = {i: c for c, i in enumerate(uniques)}
 
     for lb in mapping.keys():
-        image[segmentation == lb] += overlay_intensity * np.array(hex_to_rgb(color_cycle[mapping[lb]]))
+        idx = mapping[lb]
+        if idx >= len(color_cycle):
+            # more labels than colors (e.g. TotalSegmentator-like datasets): reuse the colors, but never the first
+            # one, which is the background color
+            idx = 1 + (idx - 1) % (len(color_cycle) - 1)
+        image[segmentation == lb] += overlay_intensity * np.array(hex_to_rgb(color_cycle[idx]))
 
     # rescale result to [0, 255]
-    image = image / image.max() * 255
+    image = image / _positive_or_one(image.max()) * 255
     return image.astype(np.uint8)
 
 
@@ -118,12 +128,18 @@ def select_slice_to_plot2(image: np.ndarray, segmentation: np.ndarray) -> int:
 
     we give image so that we can easily replace this function if needed
     """
-    classes = [i for i in np.sort(pd.unique(segmentation.ravel())) if i > 0]
+    classes = np.sort(pd.unique(segmentation.ravel()))
+    classes = classes[classes > 0]
+    # voxels of each class in each slice, counted in one pass over the volume (the index of each voxel's class comes
+    # from a binary search in classes). Comparing the whole volume with every class instead costs one pass per class,
+    # which takes hours for instance segmentations with thousands of labels
     fg_per_slice = np.zeros((image.shape[0], len(classes)))
-    for i, c in enumerate(classes):
-        fg_mask = segmentation == c
-        fg_per_slice[:, i] = fg_mask.sum((1, 2))
-        fg_per_slice[:, i] /= fg_per_slice.sum()
+    for s in range(image.shape[0]):
+        seg_slice = segmentation[s].ravel()
+        seg_slice = seg_slice[seg_slice > 0]
+        fg_per_slice[s] = np.bincount(np.searchsorted(classes, seg_slice), minlength=len(classes))
+    # fraction of each class' voxels in each slice
+    fg_per_slice /= fg_per_slice.sum(0)
     fg_per_slice = fg_per_slice.mean(1)
     return int(np.argmax(fg_per_slice))
 

@@ -242,7 +242,7 @@ def test_export_prediction_writes_native_geometry(tmp_path, save_probabilities):
         with np.load(output + '.npz') as saved:
             assert saved['probabilities'].shape == (2, *RAW_SHAPE)
             np.testing.assert_allclose(saved['probabilities'].sum(axis=0), 1, atol=1e-6)
-        assert (tmp_path / 'prediction.pkl').is_file()
+        assert (tmp_path / 'prediction_properties.json').is_file()
 
 
 @pytest.mark.parametrize('configured', [[None, None, None], [None, None]], ids=['3d', '2d'])

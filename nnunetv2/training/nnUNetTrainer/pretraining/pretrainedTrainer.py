@@ -19,6 +19,7 @@ from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
 from nnunetv2.utilities.label_handling.label_handling import determine_num_input_channels
 from nnunetv2.utilities.load_weights_utils import *
 from nnunetv2.utilities.plans_handling.plans_handler import ConfigurationManager, PlansManager
+from nnunetv2.utilities.serialization import torch_load_restricted
 warmup_stages = Literal["warmup_all", "warmup_decoder", "train_all", "train_decoder"]
 
 
@@ -202,7 +203,7 @@ class PretrainedTrainer(nnUNetTrainer):
         key_to_stem = network.key_to_stem  # Key to the stem (beginning) in the current network
 
         random_init_statedict = network.state_dict()
-        ckp = torch.load(pretrained_weights_path, weights_only=True)
+        ckp = torch_load_restricted(pretrained_weights_path)
         pre_train_statedict: dict[str, torch.Tensor] = ckp["network_weights"]  # Get pre-trained state dict
 
         # take info from ckpt path (allows to overwrite plan specifications)

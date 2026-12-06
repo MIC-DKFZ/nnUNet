@@ -2,7 +2,6 @@ from copy import deepcopy
 import os
 import shutil
 from typing import Literal, get_args
-import torch
 import numpy as np
 
 # from numpy.core.multiarray
@@ -22,6 +21,7 @@ from nnunetv2.preprocessing.sampling_locations.extract_sampling_locations import
 from nnunetv2.training.dataloading.foreground_locations import has_foreground_locations
 from nnunetv2.utilities.file_path_utilities import copy_file_if_newer
 from nnunetv2.utilities.load_weights_utils import get_encoder_family
+from nnunetv2.utilities.serialization import torch_load_restricted
 from nnunetv2.utilities.utils import get_filenames_of_train_images_and_targets
 
 ADAPTATION_MODES = Literal["fixed", "default_nnunet", "no_resample", "like_pretrained"]
@@ -146,7 +146,7 @@ def preprocess_like_nnssl(
     downstream_config: ConfigurationManager = downstream_plans_manager.get_configuration("3d_fullres")
     fullres_spacing = downstream_config.spacing
 
-    loaded_pretrain_ckpt = torch.load(pt_ckpt, weights_only=True, map_location="cpu")
+    loaded_pretrain_ckpt = torch_load_restricted(pt_ckpt, map_location="cpu")
     adaptation_plan = loaded_pretrain_ckpt["nnssl_adaptation_plan"]
     citations = loaded_pretrain_ckpt["citations"] if "citations" in loaded_pretrain_ckpt else []
     pretrain_config = list(adaptation_plan["pretrain_plan"]["configurations"].values())[0]
@@ -447,7 +447,7 @@ def plan_like_dynamic(
     downstream_config: ConfigurationManager = downstream_plans_manager.get_configuration("3d_fullres")
 
     # Load pretrained checkpoint to extract necessary metadata
-    loaded_pretrain_ckpt = torch.load(pt_ckpt, weights_only=True, map_location="cpu")
+    loaded_pretrain_ckpt = torch_load_restricted(pt_ckpt, map_location="cpu")
     adaptation_plan = loaded_pretrain_ckpt["nnssl_adaptation_plan"]
     citations = loaded_pretrain_ckpt.get("citations", [])
 

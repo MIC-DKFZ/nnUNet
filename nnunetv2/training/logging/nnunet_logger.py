@@ -26,19 +26,21 @@ class MetaLogger(object):
     plotting progress, and checkpointing.
     """
 
-    def __init__(self, output_folder, resume, verbose: bool = False):
+    def __init__(self, output_folder, resume, verbose: bool = False, external_loggers: bool = True):
         """Initialize the meta logger.
 
         Args:
             output_folder: The output folder.
             resume: Whether to resume training if possible.
             verbose: Whether to enable verbose logging in the local logger.
+            external_loggers: Whether to create the enabled external loggers (W&B). In DDP training only global rank
+                0 should, so that there is one run and one process writing `<fold>/wandb`.
         """
         self.output_folder = output_folder
         self.resume = resume
         self.loggers = []
         self.local_logger = LocalLogger(verbose)
-        if self._is_logger_enabled("nnUNet_wandb_enabled"):
+        if self._is_logger_enabled("nnUNet_wandb_enabled") and external_loggers:
             self.loggers.append(WandbLogger(output_folder, resume))
 
     def update_config(self, config: dict):

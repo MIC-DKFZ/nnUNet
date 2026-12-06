@@ -32,7 +32,7 @@ from nnunetv2.utilities.file_path_utilities import get_output_folder, check_work
 from nnunetv2.utilities.checkpoints import find_checkpoint_file, load_checkpoint_file
 from nnunetv2.utilities.find_objects import recursive_find_trainer_class_by_name
 from nnunetv2.utilities.helpers import empty_cache, dummy_context, is_optimized_module, \
-    set_default_inductor_cache_dir
+    set_default_inductor_cache_dir, compile_available
 from nnunetv2.utilities.json_export import recursive_fix_for_json_export
 from nnunetv2.utilities.label_handling.label_handling import determine_num_input_channels, \
     convert_labelmap_to_one_hot
@@ -177,8 +177,12 @@ class nnUNetPredictor(object):
         allow_compile = allow_compile and ('nnUNet_compile' in os.environ.keys()) and (
                     os.environ['nnUNet_compile'].lower() in ('true', '1', 't'))
         allow_compile = allow_compile and not is_optimized_module(self.network)
-        if isinstance(self.network, DistributedDataParallel):
-            allow_compile = allow_compile and is_optimized_module(self.network.module)
+        # under DDP the trainer has decided already: DDP(compiled network) must not be compiled a second time (that gave
+        # compiled(DDP(compiled network)) and a second compile at the start of every DDP validation), and DDP(network)
+        # was left uncompiled on purpose (_do_i_compile)
+        allow_compile = allow_compile and not isinstance(self.network, DistributedDataParallel)
+        # nor where the trainer left it uncompiled because torch.compile cannot run on this GPU (no Triton, #2115)
+        allow_compile = allow_compile and (self.device.type != 'cuda' or compile_available(self.device)[0])
         if allow_compile:
             print('Using torch.compile')
             set_default_inductor_cache_dir()

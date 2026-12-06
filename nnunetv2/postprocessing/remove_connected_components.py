@@ -1,12 +1,13 @@
 import argparse
 import multiprocessing
+import os
 import shutil
 from typing import Union, Tuple, List, Callable
 
 import numpy as np
 from acvl_utils.morphology.morphology_helper import remove_all_but_largest_component
 from batchgenerators.utilities.file_and_folder_operations import load_json, subfiles, maybe_mkdir_p, join, isfile, \
-    isdir, save_pickle, load_pickle, save_json
+    isdir, save_json
 from nnunetv2.configuration import default_num_processes
 from nnunetv2.evaluation.accumulate_cv_results import accumulate_cv_results
 from nnunetv2.evaluation.evaluate_predictions import region_or_label_to_mask, compute_metrics_on_folder, \
@@ -16,6 +17,7 @@ from nnunetv2.paths import nnUNet_raw
 from nnunetv2.utilities.file_path_utilities import folds_tuple_to_string
 from nnunetv2.utilities.json_export import recursive_fix_for_json_export
 from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
+from nnunetv2.utilities.serialization import load_pickle_restricted
 
 
 def remove_all_but_largest_component_from_segmentation(segmentation: np.ndarray,
@@ -31,6 +33,36 @@ def remove_all_but_largest_component_from_segmentation(segmentation: np.ndarray,
     ret = np.copy(segmentation)  # do not modify the input!
     ret[mask & ~mask_keep] = background_label
     return ret
+
+
+# The postprocessing functions nnU-Net can apply. postprocessing.json names them, and only names in here are run.
+POSTPROCESSING_FUNCTIONS = {f.__name__: f for f in (remove_all_but_largest_component_from_segmentation,)}
+
+
+def load_postprocessing(postprocessing_file: str) -> Tuple[List[Callable], List[dict]]:
+    """
+    Reads the postprocessing that determine_postprocessing chose (postprocessing.json) and returns pp_fns, pp_fn_kwargs
+    for apply_postprocessing / apply_postprocessing_to_folder.
+
+    Older nnU-Net versions wrote a postprocessing.pkl next to the postprocessing.json. Such a pkl is accepted as well:
+    the postprocessing.json next to it is read instead, and only if there is none, the pkl itself is loaded (with
+    load_pickle_restricted, allowing only the functions in POSTPROCESSING_FUNCTIONS).
+    """
+    if postprocessing_file.endswith('.pkl'):
+        json_file = postprocessing_file[:-len('.pkl')] + '.json'
+        if not isfile(json_file):
+            module = 'nnunetv2.postprocessing.remove_connected_components'
+            pp_fns, pp_fn_kwargs = load_pickle_restricted(
+                postprocessing_file, extra_globals=[(module, name) for name in POSTPROCESSING_FUNCTIONS])
+            return list(pp_fns), list(pp_fn_kwargs)
+        postprocessing_file = json_file
+    pp = load_json(postprocessing_file)
+    unknown = [i for i in pp['postprocessing_fns'] if i not in POSTPROCESSING_FUNCTIONS]
+    if unknown:
+        raise ValueError(f'{postprocessing_file} names postprocessing functions nnU-Net does not have: {unknown}. '
+                         f'Known: {list(POSTPROCESSING_FUNCTIONS.keys())}')
+    # regions (tuples of labels) come back from JSON as lists, which select the same voxels
+    return [POSTPROCESSING_FUNCTIONS[i] for i in pp['postprocessing_fns']], pp['postprocessing_kwargs']
 
 
 def apply_postprocessing(segmentation: np.ndarray, pp_fns: List[Callable], pp_fn_kwargs: List[dict]):
@@ -56,8 +88,8 @@ def determine_postprocessing(folder_predictions: str,
                              num_processes: int = default_num_processes,
                              keep_postprocessed_files: bool = True):
     """
-    Determines nnUNet postprocessing. Its output is a postprocessing.pkl file in folder_predictions which can be
-    used with apply_postprocessing_to_folder.
+    Determines nnUNet postprocessing. Its output is a postprocessing.json file in folder_predictions. Read it with
+    load_postprocessing and apply it with apply_postprocessing_to_folder.
 
     Postprocessed files are saved in folder_predictions/postprocessed. Set
     keep_postprocessed_files=False to delete these files after this function is done (temp files will eb created
@@ -203,7 +235,16 @@ def determine_postprocessing(folder_predictions: str,
                 baseline_results = load_summary_json(join(source, 'summary.json'))
                 pp_results = load_summary_json(join(output_here, 'summary.json'))
                 do_this = pp_results['mean'][label_or_region]['Dice'] > baseline_results['mean'][label_or_region]['Dice']
-                if do_this:
+                # removed components are set to background, so with regions they also leave every other region that
+                # contains one of their labels. Same defensive rule as above: don't do it if any class/region gets worse
+                worse = [k for k in pp_results['mean'].keys()
+                         if pp_results['mean'][k]['Dice'] < baseline_results['mean'][k]['Dice']]
+                if do_this and len(worse) > 0:
+                    print(f'Removing all but the largest component for {label_or_region} improved its Dice but made '
+                          f'{worse} worse, so it is not used. '
+                          f'Dice before: {round(baseline_results["mean"][label_or_region]["Dice"], 5)} '
+                          f'after: {round(pp_results["mean"][label_or_region]["Dice"], 5)}')
+                elif do_this:
                     print(f'Results were improved by removing all but the largest component for {label_or_region}. '
                           f'Dice before: {round(baseline_results["mean"][label_or_region]["Dice"], 5)} '
                           f'after: {round(pp_results["mean"][label_or_region]["Dice"], 5)}')
@@ -218,7 +259,9 @@ def determine_postprocessing(folder_predictions: str,
                           f'Dice before: {round(baseline_results["mean"][label_or_region]["Dice"], 5)} '
                           f'after: {round(pp_results["mean"][label_or_region]["Dice"], 5)}')
     [shutil.copy(join(source, i), join(output_folder, i)) for i in subfiles(source, join=False)]
-    save_pickle((pp_fns, pp_fn_kwargs), join(folder_predictions, 'postprocessing.pkl'))
+    # older nnU-Net versions also wrote postprocessing.pkl. Remove it so that it cannot contradict the json
+    if isfile(join(folder_predictions, 'postprocessing.pkl')):
+        os.remove(join(folder_predictions, 'postprocessing.pkl'))
 
     baseline_results = load_summary_json(join(folder_predictions, 'summary.json'))
     final_results = load_summary_json(join(output_folder, 'summary.json'))
@@ -295,7 +338,7 @@ def apply_postprocessing_to_folder(input_folder: str,
 
 
 def entry_point_determine_postprocessing_folder():
-    parser = argparse.ArgumentParser('Writes postprocessing.pkl and postprocessing.json in input_folder.')
+    parser = argparse.ArgumentParser('Writes postprocessing.json in input_folder.')
     parser.add_argument('-i', type=str, required=True, help='Input folder')
     parser.add_argument('-ref', type=str, required=True, help='Folder with gt labels')
     parser.add_argument('-plans_json', type=str, required=False, default=None,
@@ -315,10 +358,13 @@ def entry_point_determine_postprocessing_folder():
 
 
 def entry_point_apply_postprocessing():
-    parser = argparse.ArgumentParser('Apples postprocessing specified in pp_pkl_file to input folder.')
+    parser = argparse.ArgumentParser('Applies the postprocessing specified in pp_file to input folder.')
     parser.add_argument('-i', type=str, required=True, help='Input folder')
     parser.add_argument('-o', type=str, required=True, help='Output folder')
-    parser.add_argument('-pp_pkl_file', type=str, required=True, help='postprocessing.pkl file')
+    parser.add_argument('-pp_file', '-pp_pkl_file', dest='pp_file', type=str, required=True,
+                        help='postprocessing.json written by nnUNetv2_determine_postprocessing or '
+                             'nnUNetv2_find_best_configuration. The postprocessing.pkl of older nnU-Net versions is '
+                             'accepted too (-pp_pkl_file is the old name of this option).')
     parser.add_argument('-np', type=int, required=False, default=default_num_processes,
                         help=f"number of processes to use. Default: {default_num_processes}")
     parser.add_argument('-plans_json', type=str, required=False, default=None,
@@ -328,7 +374,7 @@ def entry_point_apply_postprocessing():
                         help="dataset.json file to use. If not specified we will look for the dataset.json file in the "
                              "input folder (input_folder/dataset.json)")
     args = parser.parse_args()
-    pp_fns, pp_fn_kwargs = load_pickle(args.pp_pkl_file)
+    pp_fns, pp_fn_kwargs = load_postprocessing(args.pp_file)
     apply_postprocessing_to_folder(args.i, args.o, pp_fns, pp_fn_kwargs, args.plans_json, args.dataset_json, args.np)
 
 
@@ -345,8 +391,6 @@ if __name__ == '__main__':
 
     fns, kwargs = determine_postprocessing(merged_output_folder, labelstr, plans_manager.plans,
                                            dataset_json, 8, keep_postprocessed_files=True)
-    save_pickle((fns, kwargs), join(trained_model_folder, 'postprocessing.pkl'))
-    fns, kwargs = load_pickle(join(trained_model_folder, 'postprocessing.pkl'))
 
     apply_postprocessing_to_folder(merged_output_folder, merged_output_folder + '_pp', fns, kwargs,
                                    plans_manager.plans, dataset_json,

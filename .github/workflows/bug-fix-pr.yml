@@ -46,6 +46,10 @@ jobs:
       issues: write
       pull-requests: write
       id-token: write
+    env:
+      # The agent reads text that anyone can write (issue and PR threads), so the Anthropic key and the other
+      # secrets are scrubbed from its subprocesses, as the action does when allowed_non_write_users is set.
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -56,6 +60,16 @@ jobs:
 
       - name: Reset agent output files
         run: rm -f /tmp/fix-pr-number.txt /tmp/fix-summary.md
+
+      # With bubblewrap, the agent's subprocesses also run in their own PID namespace and cannot read the
+      # environment of the Claude process. The action installs it itself only when allowed_non_write_users is set.
+      - name: Install subprocess isolation (bubblewrap)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap socat
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Run Claude Fix Agent (Opus)
         uses: anthropics/claude-code-action@v1
@@ -114,7 +128,7 @@ jobs:
 
           claude_args: |
             --model claude-opus-5-5
-            --allowedTools "Read,Write,Edit,MultiEdit,Glob,Grep,Bash(gh issue view:*),Bash(grep:*),Bash(ls:*)"
+            --allowedTools "Read,Write,Edit,MultiEdit,Glob,Grep,Bash(gh issue view:*),Bash(ls:*)"
             --max-turns 25
 
       - name: Create fix PR

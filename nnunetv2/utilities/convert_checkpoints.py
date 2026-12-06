@@ -1,10 +1,9 @@
 import os
 from typing import Iterable, List, Optional
 
-import torch
-
 from nnunetv2.utilities.checkpoints import CHECKPOINT_EXTENSION, LEGACY_CHECKPOINT_EXTENSION, \
     assert_checkpoints_equal, load_checkpoint_file, safetensors_filename, save_checkpoint_file, without_training_state
+from nnunetv2.utilities.serialization import torch_load_restricted
 
 
 def convert_checkpoint(pth_file: str, keep_pth: bool = False, overwrite: bool = False) -> Optional[str]:
@@ -18,7 +17,8 @@ def convert_checkpoint(pth_file: str, keep_pth: bool = False, overwrite: bool = 
     name. After that the .pth is deleted, unless keep_pth is True. If anything goes wrong, the .pth stays, and so
     does a .safetensors that existed before (overwrite=True); the new file is not left behind.
 
-    Loading a .pth runs any code in it. Only convert checkpoints you trust.
+    The .pth is loaded with torch_load_restricted, so a file that contains anything but tensors and plain data is
+    refused (UntrustedPickleError).
     """
     if not pth_file.endswith(LEGACY_CHECKPOINT_EXTENSION):
         raise ValueError(f'Expected a {LEGACY_CHECKPOINT_EXTENSION} file, got {pth_file}')
@@ -28,10 +28,10 @@ def convert_checkpoint(pth_file: str, keep_pth: bool = False, overwrite: bool = 
 
     try:
         # mmap: a checkpoint can be several GB and we only need to stream it once
-        checkpoint = torch.load(pth_file, map_location='cpu', weights_only=False, mmap=True)
+        checkpoint = torch_load_restricted(pth_file, map_location='cpu', mmap=True)
     except RuntimeError:
         # mmap needs the zip format torch.save writes since torch 1.6
-        checkpoint = torch.load(pth_file, map_location='cpu', weights_only=False)
+        checkpoint = torch_load_restricted(pth_file, map_location='cpu')
     if os.path.basename(pth_file) == 'checkpoint_final.pth':
         checkpoint = without_training_state(checkpoint)
 
@@ -95,8 +95,8 @@ def convert_checkpoints_entry():
                     'finished training it finds (one with a checkpoint_final and no checkpoint_latest). Each new file '
                     'is read back and compared with the .pth before the .pth is deleted. checkpoint_final loses its '
                     'optimizer state, like the checkpoint_final nnU-Net writes now; all other checkpoints are '
-                    'converted in full. WARNING: loading a .pth file runs any code it contains. Only convert '
-                    'checkpoints you trust. Once the .pth files are deleted, nnU-Net versions that cannot read '
+                    'converted in full. The .pth files are loaded with a restricted unpickler (tensors and '
+                    'plain data only). Once the .pth files are deleted, nnU-Net versions that cannot read '
                     '.safetensors cannot use the model anymore.')
     parser.add_argument('-i', type=str, nargs='+', required=True,
                         help='Folders to search, for example a trained model folder (Trainer__Plans__config), a single '

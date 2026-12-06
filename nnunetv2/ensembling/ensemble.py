@@ -7,12 +7,13 @@ from typing import List, Union, Tuple
 
 import numpy as np
 from batchgenerators.utilities.file_and_folder_operations import load_json, join, subfiles, \
-    maybe_mkdir_p, isdir, save_pickle, load_pickle, isfile, save_json
+    maybe_mkdir_p, isdir, isfile, save_json
 
 from nnunetv2.configuration import default_num_processes
 from nnunetv2.imageio.base_reader_writer import BaseReaderWriter
 from nnunetv2.utilities.label_handling.label_handling import LabelManager
 from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
+from nnunetv2.utilities.serialization import load_properties, save_properties
 
 
 def average_probabilities(list_of_files: List[str]) -> np.ndarray:
@@ -36,15 +37,15 @@ def merge_files(list_of_files,
                 image_reader_writer: BaseReaderWriter,
                 label_manager: LabelManager,
                 save_probabilities: bool = False):
-    # load the pkl file associated with the first file in list_of_files
-    properties = load_pickle(list_of_files[0][:-4] + '.pkl')
+    # the properties of the first file in list_of_files
+    properties = load_properties(list_of_files[0][:-4])
     # load and average predictions
     probabilities = average_probabilities(list_of_files)
     segmentation = label_manager.convert_probabilities_to_segmentation(probabilities)
     image_reader_writer.write_seg(segmentation, output_filename_truncated + output_file_ending, properties)
     if save_probabilities:
         np.savez_compressed(output_filename_truncated + '.npz', probabilities=probabilities)
-        save_pickle(properties, output_filename_truncated + '.pkl')
+        save_properties(properties, output_filename_truncated)
 
 
 def ensemble_folders(list_of_input_folders: List[str],

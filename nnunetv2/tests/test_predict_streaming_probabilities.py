@@ -20,7 +20,7 @@ from unittest import mock
 import nibabel as nib
 import numpy as np
 import torch
-from batchgenerators.utilities.file_and_folder_operations import join, load_json, load_pickle, maybe_mkdir_p, \
+from batchgenerators.utilities.file_and_folder_operations import join, load_json, maybe_mkdir_p, \
     save_json
 
 from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
@@ -34,6 +34,7 @@ from nnunetv2.tests.test_predict_streaming_feature_ring import _case, _fp32_netw
 from nnunetv2.tests.test_predict_streaming_regions import NESTED, OVERLAPPING, WITH_IGNORE, write_region_model
 from nnunetv2.tests.test_predict_streaming_regions import _image as _smooth_image
 from nnunetv2.utilities.label_handling.label_handling import LabelManager
+from nnunetv2.utilities.serialization import load_properties
 
 CPU = torch.device('cpu')
 SOFTMAX = LabelManager({'background': 0, 'a': 1, 'b': 2, 'c': 3}, None)
@@ -123,7 +124,7 @@ class TestWriter(unittest.TestCase):
             w.put(j, canonical[:, j].to(self.DEV, copy=True))
         w.close()
         self.assertFalse(os.path.exists(w.tmp_path))
-        self.assertEqual(load_pickle(out + '.pkl'), props)
+        self.assertEqual(load_properties(out), props)
         arr = open_streamed_probabilities(out + '.b2nd')
         ref = _reference(logits, lm, props, transpose_backward)
         self.assertEqual(tuple(arr.shape), ref.shape)
@@ -242,7 +243,7 @@ class TestEndToEnd(unittest.TestCase):
                         diff = np.abs(got - prob_ref)
                         self.assertLess(diff.max(), 1e-4)                  # quantization step 1.5e-5 + float32 order
                         self.assertLess(diff.mean(), 1e-5)
-                        self.assertTrue(os.path.isfile(out + '.pkl'))
+                        self.assertTrue(os.path.isfile(out + '_properties.json'))
                         seg_plain = p.predict_single_npy_array_streaming(img, dict(props), None, slab_axis=slab_axis,
                                                                          ring_dtype=torch.float32)
                         np.testing.assert_array_equal(seg, seg_plain)          # unchanged by the export
@@ -283,7 +284,7 @@ class TestEndToEnd(unittest.TestCase):
             nib.save(nib.Nifti1Image(_image(k, shape)[0], np.eye(4)), join(src, f'case_{k}_0000.nii.gz'))
         p.predict_from_files_streaming(src, out, save_probabilities=True)
         for k in range(3):
-            for ending in ('.nii.gz', '.b2nd', '.pkl'):
+            for ending in ('.nii.gz', '.b2nd', '_properties.json'):
                 self.assertTrue(os.path.isfile(join(out, f'case_{k}{ending}')), ending)
             # the reader's array order, as nnUNetv2_predict's .npz (NibabelIOWithReorient: nibabel's axes reversed)
             seg = np.asanyarray(nib.load(join(out, f'case_{k}.nii.gz')).dataobj).transpose(2, 1, 0)

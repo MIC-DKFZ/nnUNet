@@ -2,10 +2,10 @@
 Reading and writing nnU-Net checkpoints.
 
 nnU-Net writes its checkpoints as safetensors files (`checkpoint_final.safetensors`, `checkpoint_best.safetensors`,
-`checkpoint_latest.safetensors`). Checkpoints written by older versions are `torch.save` pickles (`.pth`), and these
-are still read, exactly as before.
+`checkpoint_latest.safetensors`). Checkpoints written by older versions are `torch.save` pickles (`.pth`). These are
+still read, with a restricted unpickler (serialization.torch_load_restricted).
 
-Why not `.pth`: loading a pickle (`torch.load(..., weights_only=False)`) runs whatever code the file asks for.
+Why not `.pth`: loading a pickle without restriction runs whatever code the file asks for.
 safetensors is a JSON header followed by raw tensor bytes, so reading one cannot run code.
 
 A checkpoint is a dict (network weights, optimizer state, logging, init args, ...). In the safetensors file:
@@ -35,11 +35,14 @@ import struct
 import sys
 import warnings
 from collections import OrderedDict
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
 import numpy as np
 import torch
 from safetensors import safe_open
+
+from nnunetv2.utilities.serialization import TAG, TaggedJSONEncoder, decode_tagged_json, path_str, \
+    torch_load_restricted
 
 CHECKPOINT_EXTENSION = '.safetensors'
 LEGACY_CHECKPOINT_EXTENSION = '.pth'
@@ -55,7 +58,6 @@ NO_OPTIMIZER_STATE_WARNING = ('WARNING: this checkpoint has no optimizer state (
                               'If training continues from here, the optimizer starts from scratch.')
 
 _STATE_TENSOR = '__nnunet_checkpoint_state__'
-_TAG = '$type'
 # tensor names that cannot be used for stored tensors: our JSON state, and the key safetensors keeps its header
 # metadata under
 _RESERVED_NAMES = (_STATE_TENSOR, '__metadata__')
@@ -134,18 +136,18 @@ def without_training_state(checkpoint: dict) -> dict:
     return {k: v for k, v in checkpoint.items() if k not in TRAINING_STATE_KEYS}
 
 
-class _Encoder:
+class _Encoder(TaggedJSONEncoder):
     """Turns a checkpoint into JSON-able data plus the tensors it references."""
 
     def __init__(self):
+        super().__init__()
         self.tensors: Dict[str, torch.Tensor] = {}
         self._name_of_view: Dict[tuple, str] = {}
-        self.unsupported: List[str] = []
 
     def _tensor(self, t: torch.Tensor, path: tuple):
         if type(t) not in (torch.Tensor, torch.nn.Parameter) or t.layout != torch.strided or t.is_quantized or \
                 t.device.type == 'meta' or t.dtype not in _DTYPES:
-            self.unsupported.append(f'{_path_str(path)}: {type(t).__name__} {t.dtype} {t.layout} on {t.device}')
+            self.unsupported.append(f'{path_str(path)}: {type(t).__name__} {t.dtype} {t.layout} on {t.device}')
             return None
         # exact aliases (same memory, same view) are stored once. Two tensors that only partly overlap are stored
         # separately, each with its own values. Empty tensors may all have data_ptr 0 and get aliased to each other
@@ -164,100 +166,22 @@ class _Encoder:
                 unique = f'{name}#{i}'
             self._name_of_view[view] = unique
             self.tensors[unique] = t
-        return {_TAG: 'tensor', 'name': self._name_of_view[view]}
+        return {TAG: 'tensor', 'name': self._name_of_view[view]}
 
     def encode(self, x: Any, path: tuple = ()):
-        t = type(x)
-        if x is None or t in (bool, int, float, str):
-            return x
         if isinstance(x, torch.Tensor):
             return self._tensor(x, path)
-        if isinstance(x, np.generic):  # before anything else: np.float64 is a subclass of float
-            if not _is_plain_numpy_scalar(x):
-                self.unsupported.append(f'{_path_str(path)}: numpy {x.dtype}')
-                return None
-            return {_TAG: 'numpy', 'dtype': x.dtype.name, 'value': x.item()}
-        if t is np.ndarray:
-            try:
-                # reshape: ascontiguousarray turns a 0-d array into shape (1,)
-                as_tensor = torch.from_numpy(np.ascontiguousarray(x).reshape(x.shape))
-            except (TypeError, ValueError):  # a dtype torch does not have, or non-native byte order
-                self.unsupported.append(f'{_path_str(path)}: numpy array of {x.dtype}')
-                return None
-            return {_TAG: 'ndarray', 'tensor': self._tensor(as_tensor, path)}
-        if t is list:
-            if len(x) > 0 and isinstance(x[0], np.generic) and _is_plain_numpy_scalar(x[0]) and \
-                    all(type(v) is type(x[0]) for v in x):
-                # the logger's histories (per-class Dice of every epoch, ...): one tag for the whole list instead of
-                # one per value, which would make them about three times larger
-                return {_TAG: 'numpy_list', 'dtype': x[0].dtype.name, 'values': [v.item() for v in x]}
-            return [self.encode(v, path + (i,)) for i, v in enumerate(x)]
-        if t is tuple:
-            return {_TAG: 'tuple', 'items': [self.encode(v, path + (i,)) for i, v in enumerate(x)]}
-        if t in (dict, OrderedDict):
-            if t is dict and _TAG not in x and all(type(k) is str for k in x.keys()):
-                return {k: self.encode(v, path + (k,)) for k, v in x.items()}
-            encoded = {_TAG: 'OrderedDict' if t is OrderedDict else 'dict',
-                       'items': [[self.encode(k, path + ('<key>',)), self.encode(v, path + (k,))] for k, v in x.items()]}
-            if t is OrderedDict and vars(x):
-                # state_dict() stores the modules' versions in the attribute _metadata, and load_state_dict passes
-                # them on to the modules
-                encoded['attributes'] = self.encode(vars(x), path + ('<attributes>',))
-            return encoded
-        if t is torch.device:
-            return {_TAG: 'torch.device', 'value': str(x)}
-        if t is torch.dtype:
-            return {_TAG: 'torch.dtype', 'value': str(x).split('.')[-1]}
-        self.unsupported.append(f'{_path_str(path)}: {t.__module__}.{t.__qualname__}')
-        return None
+        return super().encode(x, path)
 
-
-def _is_plain_numpy_scalar(x: np.generic) -> bool:
-    # bool, int, uint, float of at most 64 bit: item() gives a Python value that converts back exactly
-    return x.dtype.kind in 'biuf' and x.dtype.itemsize <= 8
-
-
-def _path_str(path: tuple) -> str:
-    return '/'.join(str(p) for p in path) if path else '<root>'
-
-
-def _decode(obj: Any, get_tensor: Callable[[str], torch.Tensor]):
-    if isinstance(obj, list):
-        return [_decode(v, get_tensor) for v in obj]
-    if not isinstance(obj, dict):
-        return obj
-    tag = obj.get(_TAG)
-    if tag is None:
-        return {k: _decode(v, get_tensor) for k, v in obj.items()}
-    if tag == 'tensor':
-        return get_tensor(obj['name'])
-    if tag == 'tuple':
-        return tuple(_decode(v, get_tensor) for v in obj['items'])
-    if tag in ('dict', 'OrderedDict'):
-        items = [(_decode(k, get_tensor), _decode(v, get_tensor)) for k, v in obj['items']]
-        if tag == 'dict':
-            return dict(items)
-        result = OrderedDict(items)
-        for k, v in _decode(obj.get('attributes', {}), get_tensor).items():
-            setattr(result, k, v)
-        return result
-    if tag in ('numpy', 'numpy_list'):
-        dtype = np.dtype(obj['dtype'])
-        if dtype.kind not in 'biuf':
-            raise ValueError(f'Unsupported numpy dtype in checkpoint: {dtype}')
-        if tag == 'numpy':
-            return dtype.type(obj['value'])
-        return [dtype.type(v) for v in obj['values']]
-    if tag == 'ndarray':
-        return _decode(obj['tensor'], get_tensor).cpu().numpy()
-    if tag == 'torch.device':
-        return torch.device(obj['value'])
-    if tag == 'torch.dtype':
-        dtype = getattr(torch, obj['value'], None)
-        if not isinstance(dtype, torch.dtype):
-            raise ValueError(f'Unknown torch dtype in checkpoint: {obj["value"]}')
-        return dtype
-    raise ValueError(f'Unknown type tag in checkpoint: {tag}')
+    def encode_ndarray(self, x: np.ndarray, path: tuple):
+        # stored as a tensor: raw bytes instead of a list of numbers in the JSON
+        try:
+            # reshape: ascontiguousarray turns a 0-d array into shape (1,)
+            as_tensor = torch.from_numpy(np.ascontiguousarray(x).reshape(x.shape))
+        except (TypeError, ValueError):  # a dtype torch does not have, or non-native byte order
+            self.unsupported.append(f'{path_str(path)}: numpy array of {x.dtype}')
+            return None
+        return {TAG: 'ndarray', 'tensor': self._tensor(as_tensor, path)}
 
 
 def _write_safetensors(tensors: Dict[str, torch.Tensor], metadata: Dict[str, str], filename: str) -> None:
@@ -401,9 +325,9 @@ def _open_safetensors(filename: str):
         if magic.startswith(b'PK\x03\x04') or magic.startswith(b'\x80'):
             raise ValueError(f'{filename} is not a safetensors file but a torch.save pickle with a .safetensors name, '
                              f'probably written by a custom trainer that overrides save_checkpoint and calls '
-                             f'torch.save. It is not loaded, because loading a pickle runs code. If you trust the '
-                             f'file, rename it to {LEGACY_CHECKPOINT_EXTENSION} and it is loaded the way older '
-                             f'checkpoints are.') from None
+                             f'torch.save. If you rename it to {LEGACY_CHECKPOINT_EXTENSION}, it is loaded the way '
+                             f'older checkpoints are (restricted unpickler: tensors and plain data '
+                             f'only).') from None
         raise
 
 
@@ -447,10 +371,10 @@ def _read_checkpoint(f, filename: str, device: str, keys: Optional[Iterable[str]
         return cache[name]
 
     if keys is None:
-        return _decode(state, get_tensor)
-    if _TAG in state:
+        return decode_tagged_json(state, get_tensor)
+    if TAG in state:
         raise ValueError(f'{filename}: unexpected checkpoint layout')
-    return {k: _decode(state[k], get_tensor) for k in keys if k in state}
+    return {k: decode_tagged_json(state[k], get_tensor) for k in keys if k in state}
 
 
 def load_checkpoint_file(filename: str, map_location: Union[str, torch.device, None] = 'cpu',
@@ -458,8 +382,7 @@ def load_checkpoint_file(filename: str, map_location: Union[str, torch.device, N
     """
     Loads a checkpoint. `filename` may name either format: if it does not exist, the same name with the other
     extension is loaded (see find_checkpoint_file). `.safetensors` files are read as described in the module
-    docstring. `.pth` files are loaded the way nnU-Net always has: torch.load(filename, map_location=map_location,
-    weights_only=False). That unpickles the file and therefore runs any code in it, so only load .pth files you trust.
+    docstring. `.pth` files are loaded with torch_load_restricted.
 
     keys: for .safetensors files, only these top level entries are loaded (missing ones are skipped). Inference uses
     this to skip the optimizer state of checkpoint_best/latest. Ignored for .pth files, which are always loaded in
@@ -469,7 +392,7 @@ def load_checkpoint_file(filename: str, map_location: Union[str, torch.device, N
     if filename.endswith(CHECKPOINT_EXTENSION):
         with _open_safetensors(filename) as f:
             return _read_checkpoint(f, filename, _device_str(map_location), keys)
-    return torch.load(filename, map_location=map_location, weights_only=False)
+    return torch_load_restricted(filename, map_location=map_location)
 
 
 def load_network_weights(filename: str, map_location: Union[str, torch.device, None] = 'cpu') -> dict:
@@ -502,7 +425,7 @@ def assert_checkpoints_equal(a: Any, b: Any, path: tuple = ()) -> None:
 
     No assert statements: python -O removes them, and the converter deletes the .pth once this passes.
     """
-    where = _path_str(path)
+    where = path_str(path)
     if isinstance(a, torch.Tensor) or isinstance(b, torch.Tensor):
         if not (isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor)):
             raise AssertionError(f'{where}: {type(a)} vs {type(b)}')

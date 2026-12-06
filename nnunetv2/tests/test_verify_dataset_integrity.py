@@ -14,7 +14,9 @@ from nnunetv2.imageio.simpleitk_reader_writer import SimpleITKIO
 
 
 class TestCheckCasesSpacingDimensions(unittest.TestCase):
-    def test_vector_segmentation_reports_incompatible_spacing_dimensions(self):
+    def test_vector_segmentation_is_reported_as_multi_channel(self):
+        # SimpleITKIO reads the components of a vector image as channels (#3092), so a segmentation with several
+        # components per voxel (for example a layered 3D Slicer .seg.nrrd) is refused as not single-channel
         with TemporaryDirectory() as tmp:
             image_file = Path(tmp) / 'image.nrrd'
             seg_file = Path(tmp) / 'mask.seg.nrrd'
@@ -26,7 +28,7 @@ class TestCheckCasesSpacingDimensions(unittest.TestCase):
                 valid = check_cases([str(image_file)], str(seg_file), 1, SimpleITKIO)
 
             self.assertFalse(valid)
-            self.assertIn('different spacing dimensions', output.getvalue().lower())
+            self.assertIn('must be a single-channel integer label map but has 2 channels', output.getvalue().lower())
             self.assertIn(str(seg_file), output.getvalue())
 
     def test_4d_scalar_segmentation_reports_physical_space_dimensions(self):

@@ -74,7 +74,8 @@ from nnunetv2.utilities.ddp import get_ddp_topology
 from nnunetv2.utilities.default_n_proc_DA import get_allowed_n_proc_DA
 from nnunetv2.utilities.file_path_utilities import check_workers_alive_and_busy
 from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
-from nnunetv2.utilities.helpers import empty_cache, dummy_context, set_default_inductor_cache_dir
+from nnunetv2.utilities.helpers import empty_cache, dummy_context, set_default_inductor_cache_dir, \
+    compile_available
 from nnunetv2.utilities.label_handling.label_handling import convert_labelmap_to_one_hot, determine_num_input_channels
 from nnunetv2.utilities.plans_handling.plans_handler import PlansManager, ConfigurationManager
 
@@ -226,7 +227,9 @@ class nnUNetTrainer(object):
         self.log_file = join(self.output_folder, "training_log_%d_%d_%d_%02.0d_%02.0d_%02.0d.txt" %
                              (timestamp.year, timestamp.month, timestamp.day, timestamp.hour, timestamp.minute,
                               timestamp.second))
-        self.logger = MetaLogger(self.output_folder, continue_training)
+        # every rank keeps the local logger (EMA pseudo Dice, checkpoints); external loggers such as W&B only on global
+        # rank 0, otherwise each GPU starts its own run and a rank can delete <fold>/wandb while another writes there
+        self.logger = MetaLogger(self.output_folder, continue_training, external_loggers=self.global_rank == 0)
         self.logger.update_config(logger_config)
 
         ### placeholders
@@ -248,6 +251,7 @@ class nnUNetTrainer(object):
         self._last_progress_plot = None
 
         self.was_initialized = False
+        self._compile_unavailable_logged = False  # _do_i_compile warns once
 
         self.print_to_log_file("\n#######################################################################\n"
                                "Please cite the following paper when using nnU-Net:\n"
@@ -371,10 +375,22 @@ class nnUNetTrainer(object):
                                        "you know what you are doing, check https://discuss.pytorch.org/t/windows-support-timeline-for-torch-compile/182268/2")
             return False
 
-        if 'nnUNet_compile' not in os.environ.keys():
-            return True
-        else:
-            return os.environ['nnUNet_compile'].lower() in ('true', '1', 't')
+        if 'nnUNet_compile' in os.environ.keys() and os.environ['nnUNet_compile'].lower() not in ('true', '1', 't'):
+            return False
+        # without a working Triton, inductor fails on the first forward pass ('Cannot find a working triton
+        # installation', #2115). Run without compile and say why, like the streaming predictor (resolve_compile)
+        if self.device.type == 'cuda':
+            available, why = compile_available(self.device)
+            if not available:
+                if not self._compile_unavailable_logged:
+                    self.print_to_log_file(f"WARNING: torch.compile is not available ({why}), training without it, "
+                                           f"which is slower. If your GPU supports Triton (compute capability >= "
+                                           f"7.0), reinstalling the most recent pytorch usually fixes the Triton "
+                                           f"installation. Set nnUNet_compile=f to train without compile and "
+                                           f"silence this warning")
+                    self._compile_unavailable_logged = True
+                return False
+        return True
 
     def _save_debug_information(self):
         # saving some debug information

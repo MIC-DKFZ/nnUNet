@@ -2,6 +2,11 @@ import zipfile
 
 from nnunetv2.utilities.checkpoints import resolve_checkpoint_file
 from nnunetv2.utilities.file_path_utilities import *
+from nnunetv2.utilities.serialization import PROPERTIES_SUFFIX
+
+# exported validation predictions leave out the probabilities and their properties. No folder exports pickles (older
+# nnU-Net versions wrote <case>.pkl and postprocessing.pkl)
+_NOT_EXPORTED_FROM_VALIDATION = ('.npz', '.pkl', PROPERTIES_SUFFIX)
 
 
 def export_pretrained_model(dataset_name_or_id: Union[int, str], output_file: str,
@@ -55,7 +60,8 @@ def export_pretrained_model(dataset_name_or_id: Union[int, str], output_file: st
                 # validation folder with all predicted segmentations etc
                 if export_crossval_predictions:
                     source_folder = join(trainer_output_dir, fold_folder, "validation")
-                    files = [i for i in subfiles(source_folder, join=False) if not i.endswith('.npz') and not i.endswith('.pkl')]
+                    files = [i for i in subfiles(source_folder, join=False)
+                             if not i.endswith(_NOT_EXPORTED_FROM_VALIDATION)]
                     for f in files:
                         zipf.write(join(source_folder, f), os.path.relpath(join(source_folder, f), nnUNet_results))
                 # just the summary.json file from the validation
@@ -66,11 +72,11 @@ def export_pretrained_model(dataset_name_or_id: Union[int, str], output_file: st
             source_folder = join(trainer_output_dir, f'crossval_results_folds_{folds_tuple_to_string(folds)}')
             if isdir(source_folder):
                 if export_crossval_predictions:
-                    source_files = subfiles(source_folder, join=True)
+                    source_files = [i for i in subfiles(source_folder, join=True) if not i.endswith('.pkl')]
                 else:
                     source_files = [
                         join(trainer_output_dir, f'crossval_results_folds_{folds_tuple_to_string(folds)}', i) for i in
-                        ['summary.json', 'postprocessing.pkl', 'postprocessing.json']
+                        ['summary.json', 'postprocessing.json']
                     ]
                 for s in source_files:
                     if isfile(s):
@@ -105,11 +111,11 @@ def export_pretrained_model(dataset_name_or_id: Union[int, str], output_file: st
                 print(f'found matching ensemble: {ens}')
                 source_folder = join(ensemble_dir, ens)
                 if export_crossval_predictions:
-                    source_files = subfiles(source_folder, join=True)
+                    source_files = [i for i in subfiles(source_folder, join=True) if not i.endswith('.pkl')]
                 else:
                     source_files = [
                         join(source_folder, i) for i in
-                        ['summary.json', 'postprocessing.pkl', 'postprocessing.json'] if isfile(join(source_folder, i))
+                        ['summary.json', 'postprocessing.json'] if isfile(join(source_folder, i))
                     ]
                 for s in source_files:
                     zipf.write(s, os.path.relpath(s, nnUNet_results))

@@ -1,5 +1,6 @@
 import os
 import sys
+from typing import Tuple
 
 import torch
 
@@ -38,14 +39,15 @@ def is_optimized_module(module) -> bool:
 
 
 def unwrap_network(network: torch.nn.Module) -> torch.nn.Module:
-    """The plain module behind DistributedDataParallel and torch.compile wrappers (they share its parameters)."""
-    if isinstance(network, torch.nn.parallel.DistributedDataParallel):
-        network = network.module
-    if is_optimized_module(network):
-        network = network._orig_mod
-    if isinstance(network, torch.nn.parallel.DistributedDataParallel):
-        network = network.module
-    return network
+    """The plain module behind DistributedDataParallel and torch.compile wrappers, nested in any order and depth (they
+    share its parameters)."""
+    while True:
+        if isinstance(network, torch.nn.parallel.DistributedDataParallel):
+            network = network.module
+        elif is_optimized_module(network):
+            network = network._orig_mod
+        else:
+            return network
 
 
 def set_default_inductor_cache_dir():
@@ -68,3 +70,21 @@ def set_default_inductor_cache_dir():
             return
     base = os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
     os.environ['TORCHINDUCTOR_CACHE_DIR'] = os.path.join(base, 'nnunetv2', 'torchinductor')
+
+
+def compile_available(device: torch.device) -> Tuple[bool, str]:
+    """
+    (whether torch.compile can run on device, why not). It needs CUDA and a working Triton (no MPS, no CPU, no
+    Windows). Shared by nnUNetTrainer._do_i_compile and the streaming predictor (resolve_compile).
+    """
+    if device.type != 'cuda':
+        return False, f'device is {device.type}'
+    if os.name == 'nt':
+        return False, 'Windows has no Triton wheels'
+    try:
+        import triton  # noqa: F401
+    except ImportError:
+        return False, 'Triton is not installed'
+    if torch.cuda.get_device_capability(device) < (7, 0):   # Triton's minimum (torch.utils._triton.has_triton)
+        return False, f'GPU compute capability {torch.cuda.get_device_capability(device)} < 7.0'
+    return True, ''
