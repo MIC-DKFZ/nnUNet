@@ -101,7 +101,8 @@ class ExperimentPlanner(object):
         Works for PlainConvUNet, ResidualEncoderUNet
         """
         a = torch.get_num_threads()
-        torch.set_num_threads(get_allowed_n_proc_DA())
+        # nnUNet_n_proc_DA=0 (no augmentation workers) is valid, but torch needs at least one thread
+        torch.set_num_threads(max(1, get_allowed_n_proc_DA()))
         # print(f'instantiating network, patch size {patch_size}, pool op: {arch_kwargs["strides"]}')
         net = get_network_from_plans(arch_class_name, arch_kwargs, arch_kwargs_req_import, input_channels,
                                      output_channels,
