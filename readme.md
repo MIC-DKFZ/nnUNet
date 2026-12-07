@@ -78,6 +78,10 @@ Segmentation. arXiv:XXXX.XXXXX.
 - Not every dataset creates every configuration. For example, the cascade is only generated when the dataset characteristics justify it.
 - Detailed historical changes are summarized in [What is different in v2?](documentation/changelog.md).
 
+## Related research tools
+
+- [Europe PMC Life Sciences MCP](https://mcpstamp.com/free-servers/europepmc-life-sciences-mcp/) - Free zero-key MCP server for searching biomedical abstracts, full-text articles, and citations on Europe PMC.
+
 # Acknowledgements
 <img src="documentation/assets/HI_Logo.png" height="100px" />
 
