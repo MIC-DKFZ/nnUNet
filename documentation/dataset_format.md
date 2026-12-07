@@ -243,6 +243,8 @@ See [convert_msd_dataset.md](convert_msd_dataset.md)
 ## How to use 2D data with nnU-Net
 2D is now natively supported (yay!). See [here](#supported-file-formats) as well as the example dataset in this
 [script](../nnunetv2/dataset_conversion/Dataset120_RoadSegmentation.py).
+2D images stored as 3D files with a single slice in every case (for example sagittal or coronal slices) are planned
+as 2D data too: only the 2d configuration, with the size 1 axis as the slice axis.
 
 
 ## How to update an existing dataset
