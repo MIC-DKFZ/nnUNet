@@ -106,6 +106,9 @@ That matters, because how much of your job actually gets the signal differs per 
 - **SLURM:** `#SBATCH --signal=B:USR1@600` sends `SIGUSR1` to the **batch script** 10 minutes before the time limit;
   `--signal=USR1@600` (no `B:`) sends it to the **job step tasks**. Manually, `scancel --signal=USR1 --full JOBID`.
 - **LSF:** `bsub -wa USR1 -wt 10` requests a warning signal; manually, `bkill -s USR1 JOBID`.
+- **`-num_gpus X`:** it does not matter which processes get the signal. The launcher passes `SIGUSR1` on to the
+  workers it spawned, and the workers ignore it until their trainer is set up, so an early signal cannot kill a rank
+  (it is dropped, like one that arrives during kernel compilation).
 - **`torchrun`:** it does **not** forward `SIGUSR1` to its workers. Its agent only handles the signals listed in
   `TORCHELASTIC_SIGNALS_TO_HANDLE` (default `SIGTERM,SIGINT,SIGHUP,SIGQUIT`), and those kill the workers rather than
   letting them stop gracefully. Signal the **workers** and not the launcher, i.e. torchrun's children:

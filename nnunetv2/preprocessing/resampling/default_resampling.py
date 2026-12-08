@@ -8,6 +8,24 @@ from batchgenerators.augmentations.utils import resize_segmentation, SEG_TIEBREA
 from scipy.ndimage import map_coordinates
 from skimage.transform import resize
 from nnunetv2.configuration import ANISO_THRESHOLD
+from nnunetv2.preprocessing.resampling.seg_corner_resampling import resize_segmentation_corners, \
+    resize_segmentation_supported
+
+
+def _resize_segmentation(segmentation: np.ndarray, new_shape, order: int, *, seg_tiebreak: str = 'nearest'):
+    """
+    batchgenerators' resize_segmentation, bit-identical. At order 1 (what the plans use for segmentations) with
+    enough labels it goes through seg_corner_resampling, which makes one skimage resize per colour of labels instead
+    of one per label (see there).
+    """
+    if order == 1 and segmentation.size > 0:
+        # resample_torch's unique_labels: the same values and dtype as batchgenerators', but 7x faster on float label
+        # maps, so a map that then stays on resize_segmentation (which computes them again) loses little
+        from nnunetv2.preprocessing.resampling.resample_torch import unique_labels
+        labels = unique_labels(torch.from_numpy(segmentation)).numpy()
+        if resize_segmentation_supported(segmentation, labels, new_shape):
+            return resize_segmentation_corners(segmentation, new_shape, seg_tiebreak, labels)
+    return resize_segmentation(segmentation, new_shape, order, seg_tiebreak=seg_tiebreak)
 
 
 def get_do_separate_z(spacing: Union[Tuple[float, ...], List[float], np.ndarray], anisotropy_threshold=ANISO_THRESHOLD):
@@ -144,7 +162,7 @@ def resample_data_or_seg(data: np.ndarray, new_shape: Union[Tuple[float, ...], L
         raise ValueError(f'unknown seg_tiebreak: {seg_tiebreak}. Must be one of {SEG_TIEBREAKS}')
 
     if is_seg:
-        resize_fn = resize_segmentation
+        resize_fn = _resize_segmentation
         kwargs = {'seg_tiebreak': seg_tiebreak}
     else:
         resize_fn = resize
