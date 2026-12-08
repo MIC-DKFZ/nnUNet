@@ -444,6 +444,20 @@ class TestUniqueLabels(unittest.TestCase):
                 self.assertEqual(got.dtype, want.dtype, f'{dtype} {labels}')
                 self.assertTrue(torch.equal(got, want), f'{dtype} {labels}: {got} vs {want}')
 
+    def test_float_values_that_do_not_fit_int16(self):
+        """float label maps go through an int16 cast when that is exact, and must not when it is not"""
+        import torch
+        from nnunetv2.preprocessing.resampling.resample_torch import unique_labels
+        for values in ([0, 1, 2.5], [0, 40000], [-40000, 3], [0, 1, float('nan')], [0, 32767, -32768]):
+            for dtype in (torch.float32, torch.float64, torch.float16):
+                if dtype == torch.float16 and max(abs(v) for v in values if v == v) > 2048:
+                    continue
+                t = torch.tensor(values * 7, dtype=dtype)
+                got, want = unique_labels(t), torch.unique(t)
+                self.assertEqual(got.dtype, want.dtype)
+                self.assertTrue(torch.equal(got, want) or (got.isnan().any() and want.isnan().any() and
+                                torch.equal(got[~got.isnan()], want[~want.isnan()])), f'{values} {dtype}')
+
     def test_handles_non_contiguous_input(self):
         import torch
         from nnunetv2.preprocessing.resampling.resample_torch import unique_labels

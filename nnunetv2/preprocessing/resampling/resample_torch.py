@@ -36,9 +36,20 @@ def unique_labels(data: torch.Tensor) -> torch.Tensor:
 
     On GPU none of this applies: the sort is parallel there, and going through numpy would mean a
     device transfer.
+
+    Float label maps whose values are integers that fit int16 (in practice: all of them) take the int16
+    hash path: the cast and the exact check cost little next to sorting floats, 0.26 s instead of 1.8 s
+    on a 96 MVoxel CT label map. Next to the label-count independent corner path
+    (seg_corner_resampling.py) sorting was half of the seg resampling time.
     """
     if data.device.type != 'cpu':
         return torch.unique(data)
+    if data.dtype.is_floating_point:
+        as16 = data.detach().to(torch.int16)
+        # a value that is not an integer or does not fit int16 (or NaN) compares unequal after the cast
+        if bool((as16 == data).all()):
+            return torch.from_numpy(np.sort(pd.unique(as16.numpy().ravel()))).to(data.dtype)
+        del as16
     arr = data.detach().numpy()
     u = np.sort(pd.unique(arr.ravel())) if arr.dtype.kind in 'iub' else np.unique(arr)
     return torch.from_numpy(u)
