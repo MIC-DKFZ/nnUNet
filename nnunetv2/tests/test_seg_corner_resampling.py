@@ -127,6 +127,116 @@ class TestSegCornerResamplingMatchesRunningArgmax(unittest.TestCase):
         self.assertEqual(scr._axis_candidates(20, 31).shape[1], 2)
 
 
+class TestLegacyBranch(unittest.TestCase):
+    """memefficient_seg_resampling=False: the corner path reproduces the score-stack branch, also with channels"""
+
+    def test_matches_the_score_stack_branch(self):
+        rng = np.random.default_rng(9)
+        for it in range(24):
+            nd = int(rng.choice([2, 3]))
+            c = int(rng.choice([1, 3, 5]))
+            shape = tuple(int(i) for i in rng.integers(4, 24, nd))
+            new_shape = [int(i) for i in rng.integers(3, 36, nd)] if it % 2 else [s * 2 for s in shape]
+            vol = np.stack([_label_map(rng, shape, 12) for _ in range(c)]).astype(np.float32)
+            data = torch.from_numpy(vol)
+            if it % 3 == 0 and nd == 3 and c == 1:
+                data = data[0].permute(2, 0, 1)[None]  # non-contiguous
+                new_shape = [new_shape[2], new_shape[0], new_shape[1]]
+            elif it % 3 == 0:
+                data = torch.from_numpy(np.ascontiguousarray(np.moveaxis(vol, 0, -1))).movedim(-1, 0)
+            mode = 'trilinear' if nd == 3 else 'bilinear'
+            u = rt.unique_labels(data)
+            for tb in ('nearest', 'lowest', 'highest'):
+                ref = rt._resample_seg_score_stack(data, new_shape, mode, tb, u, torch.int8, torch.device('cpu'))
+                with mock.patch.object(scr, 'MAX_BOUNDARY_BYTES_PER_VOXEL', float('inf')):
+                    out = scr.resample_seg_corners(data, new_shape, mode, tb, u, torch.int8, rt.SEG_SCALE_FACTOR,
+                                                   fallback=lambda: None, legacy=True)
+                self.assertTrue(torch.equal(out, ref), f'{tuple(data.shape)} -> {new_shape} {tb}')
+
+    def test_dispatch(self):
+        rng = np.random.default_rng(10)
+        data = _label_map(rng, (10, 12, 9), 12).astype(np.float32)[None]
+        with mock.patch.object(rt, 'resample_seg_corners', wraps=rt.resample_seg_corners) as spy:
+            out = rt.resample_torch_simple(data.copy(), [14, 7, 12], is_seg=True, memefficient_seg_resampling=False)
+        self.assertTrue(spy.called)
+        self.assertTrue(spy.call_args.kwargs['legacy'])
+        ref = rt._resample_seg_score_stack(torch.from_numpy(data), [14, 7, 12], 'trilinear', 'nearest',
+                                           rt.unique_labels(torch.from_numpy(data)), torch.int8, torch.device('cpu'))
+        self.assertTrue(np.array_equal(out, ref.numpy()))
+
+
+class TestResizeSegmentationCorners(unittest.TestCase):
+    """
+    The default (skimage) resampling: resize_segmentation_corners must return exactly what batchgenerators'
+    resize_segmentation returns at order 1, which resample_data_or_seg uses for segmentations.
+    """
+
+    def _check(self, seg, new_shape, msg=''):
+        from batchgenerators.augmentations.utils import resize_segmentation
+        for tb in ('nearest', 'lowest', 'highest'):
+            ref = resize_segmentation(seg, new_shape, 1, seg_tiebreak=tb)
+            with mock.patch.object(scr, 'MAX_BOUNDARY_BYTES_PER_VOXEL_RESIZE', float('inf')):
+                out = scr.resize_segmentation_corners(seg, new_shape, tb)
+            self.assertEqual(out.dtype, ref.dtype)
+            self.assertTrue(np.array_equal(out, ref), f'{msg} {seg.shape} -> {new_shape} {tb}: '
+                                                      f'{int((out != ref).sum())} of {ref.size} voxels differ')
+
+    def test_random_configurations(self):
+        rng = np.random.default_rng(11)
+        for it in range(40):
+            nd = int(rng.choice([2, 3]))
+            shape = tuple(int(i) for i in rng.integers(1, 26, nd))
+            kind = it % 4
+            if kind == 0:
+                new_shape = [int(i) for i in rng.integers(1, 40, nd)]
+            elif kind == 1:
+                new_shape = [s * int(rng.integers(1, 4)) for s in shape]
+            elif kind == 2:
+                shape = tuple(s - s % 3 + 3 for s in shape)
+                new_shape = [s // int(rng.choice([1, 3])) for s in shape]
+            else:
+                new_shape = [shape[0]] + [int(i) for i in rng.integers(1, 40, nd - 1)]
+            if list(new_shape) == list(shape):
+                continue
+            n_labels = int(rng.choice([3, 8, 30]))
+            values = np.sort(rng.choice(np.arange(-3, 300), n_labels, replace=False)) if it % 3 == 0 \
+                else np.arange(n_labels)
+            dtype = np.float32 if it % 2 else (np.float64 if values.min() < 0 else np.int16)
+            self._check(values[_label_map(rng, shape, n_labels)].astype(dtype), new_shape, f'it {it}')
+
+    def test_resample_data_or_seg_takes_it_and_stays_identical(self):
+        from nnunetv2.preprocessing.resampling import default_resampling as dr
+        rng = np.random.default_rng(12)
+        data = _label_map(rng, (16, 18, 6), 12).astype(np.float32)[None]
+        args = ([12, 25, 14], [1., 1., 3.], [1.3, 0.7, 1.3])
+        for sepz in (False, True):
+            kw = dict(is_seg=True, order=1, order_z=0, force_separate_z=sepz)
+            with mock.patch.object(dr, 'resize_segmentation_corners', wraps=dr.resize_segmentation_corners) as spy:
+                out = dr.resample_data_or_seg_to_shape(data.copy(), *args, **kw)
+            self.assertTrue(spy.called)
+            with mock.patch.object(scr, 'MIN_LABELS_RESIZE', 10 ** 9):
+                ref = dr.resample_data_or_seg_to_shape(data.copy(), *args, **kw)
+            self.assertEqual(out.dtype, ref.dtype)
+            self.assertTrue(np.array_equal(out, ref), f'separate z {sepz}')
+
+    def test_supported(self):
+        seg = np.zeros((5, 5, 5), np.float32)
+        self.assertTrue(scr.resize_segmentation_supported(seg, np.arange(3, dtype=np.float32), (6, 6, 6)))
+        self.assertFalse(scr.resize_segmentation_supported(seg, np.arange(2, dtype=np.float32), (6, 6, 6)))
+        self.assertFalse(scr.resize_segmentation_supported(seg, np.arange(5) + 0.5, (6, 6, 6)))
+        self.assertFalse(scr.resize_segmentation_supported(seg, np.arange(5) + 40000., (6, 6, 6)))
+        self.assertFalse(scr.resize_segmentation_supported(seg, np.arange(5.), (6, 6, scr.MAX_EXTENT + 1)))
+
+    def test_noise_like_maps_fall_back(self):
+        from batchgenerators.augmentations.utils import resize_segmentation
+        rng = np.random.default_rng(13)
+        seg = rng.integers(0, 12, (10, 11, 9)).astype(np.float32)
+        with mock.patch('batchgenerators.augmentations.utils.resize_segmentation', wraps=resize_segmentation) as bg:
+            out = scr.resize_segmentation_corners(seg, [15, 7, 13], 'nearest')
+            self.assertTrue(bg.called)
+        self.assertTrue(np.array_equal(out, resize_segmentation(seg, [15, 7, 13], 1, seg_tiebreak='nearest')))
+
+
 class TestCornerCandidatesCoverWhatTorchReads(unittest.TestCase):
     def test_torch_reads_only_the_candidates(self):
         """

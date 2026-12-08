@@ -222,6 +222,70 @@ def _resample_seg_running_argmax(data: torch.Tensor, new_shape, torch_mode: str,
     return result
 
 
+def _resample_seg_score_stack(data: torch.Tensor, new_shape, torch_mode: str, seg_tiebreak: str,
+                              unique_values: torch.Tensor, result_dtype, device) -> torch.Tensor:
+    """resample_torch_simple's memefficient_seg_resampling=False branch"""
+    result = torch.zeros((data.shape[0], *new_shape), dtype=result_dtype, device=device)
+    # This branch scores every label into one (n_labels, c, *new_shape) float16 buffer,
+    # so its peak memory grows with the label count: measured on real data, upsampling
+    # to the full volume, 318 MB for 20 labels and 370 MB for 14 where the running argmax
+    # (_resample_seg_running_argmax) needed 90 MB and 143 MB. It used to be the faster of the two, because it settles most
+    # voxels with a threshold and only argmaxes the uncertain ones, which is why it was the
+    # default. Since the running argmax lost its per-label allocations that is no longer
+    # true: the other branch is faster at every label count measured (1.2-2.8x) and
+    # never needs more memory. The two are bit-identical (see
+    # nnunetv2/tests/test_resampling.py); this one is kept for plans that pin it.
+
+    # unique_values = torch.unique(data)
+    # result = torch.zeros((len(unique_values), data.shape[0], *new_shape), dtype=torch.float16)
+    # for i, u in enumerate(unique_values):
+    #     result[i] = F.interpolate((data[None] == u).float() * 1000, new_shape, mode='trilinear', antialias=False)[0]
+    # result = unique_values[result.argmax(0)]
+
+    result_tmp = torch.empty((len(unique_values), data.shape[0], *new_shape), dtype=torch.float16,
+                             device=device)
+    scale_factor = 1000
+    done_mask = torch.zeros_like(result, dtype=torch.bool, device=device)
+    for i, u in enumerate(unique_values):
+        result_tmp[i] = \
+            F.interpolate((data[None] == u).float() * scale_factor, new_shape, mode=torch_mode,
+                          antialias=False)[0]
+        mask = result_tmp[i] > (0.7 * scale_factor)
+        result[mask] = u.item()
+        done_mask |= mask
+    if not torch.all(done_mask):
+        # print('resolving argmax', torch.sum(~done_mask), "voxels to go")
+        undecided = result_tmp[:, ~done_mask]
+        if seg_tiebreak == 'highest':
+            # argmax reports the first maximum, so reverse the stack to get the last one
+            winner = len(unique_values) - 1 - undecided.flip(0).argmax(0)
+        else:
+            winner = undecided.argmax(0)
+        pick = unique_values[winner].to(result_dtype)
+        if seg_tiebreak == 'nearest':
+            # An exact tie carries no information, and argmax always resolves it to the
+            # first (= smallest) label, which for a normal segmentation is background.
+            # Every axis resampled by an even integer factor makes every boundary voxel
+            # an exact 50/50 tie - in plane just as much as out of plane - so that
+            # systematically erodes foreground and annihilates structures one voxel
+            # thick. Nearest neighbour is the decision the separate-z path already makes
+            # at those voxels: symmetric in the labels, and unbiased in volume.
+            # result_tmp is float16, so a near tie can round into an exact one and take
+            # this branch too. That is harmless - a near tie carries nearly no
+            # information either - but it means this is not exclusively exact ties.
+            # Only if the nearest neighbour is one of the tied labels, though: where three
+            # or more labels meet it can be a label that lost. So it settles exactly the
+            # voxels where its own label has the top score (a no-op where that label won
+            # outright), read off the score stack with a gather.
+            nn = F.interpolate(data[None].float(), new_shape, mode='nearest-exact')[0]
+            nn = nn[~done_mask].to(unique_values.dtype)
+            own = undecided.gather(0, torch.searchsorted(unique_values, nn)[None])[0]
+            use_nn = own == undecided.max(0).values
+            pick[use_nn] = nn[use_nn].to(result_dtype)
+        result[~done_mask] = pick
+    return result
+
+
 def resample_torch_simple(
         data: Union[torch.Tensor, np.ndarray],
         new_shape: Union[Tuple[int, ...], List[int], np.ndarray],
@@ -275,71 +339,19 @@ def resample_torch_simple(
                     # wins everywhere and nothing is ever tied
                     result = torch.full((data.shape[0], *new_shape), int(unique_values[0]),
                                         dtype=result_dtype, device=device)
-                elif not memefficient_seg_resampling:
-                    result = torch.zeros((data.shape[0], *new_shape), dtype=result_dtype, device=device)
-                    # This branch scores every label into one (n_labels, c, *new_shape) float16 buffer,
-                    # so its peak memory grows with the label count: measured on real data, upsampling
-                    # to the full volume, 318 MB for 20 labels and 370 MB for 14 where the branch below
-                    # needed 90 MB and 143 MB. It used to be the faster of the two, because it settles most
-                    # voxels with a threshold and only argmaxes the uncertain ones, which is why it was the
-                    # default. Since the running argmax lost its per-label allocations that is no longer
-                    # true: the other branch is faster at every label count measured (1.2-2.8x) and
-                    # never needs more memory. The two are bit-identical (see
-                    # nnunetv2/tests/test_resampling.py); this one is kept for plans that pin it.
-
-                    # unique_values = torch.unique(data)
-                    # result = torch.zeros((len(unique_values), data.shape[0], *new_shape), dtype=torch.float16)
-                    # for i, u in enumerate(unique_values):
-                    #     result[i] = F.interpolate((data[None] == u).float() * 1000, new_shape, mode='trilinear', antialias=False)[0]
-                    # result = unique_values[result.argmax(0)]
-
-                    result_tmp = torch.empty((len(unique_values), data.shape[0], *new_shape), dtype=torch.float16,
-                                             device=device)
-                    scale_factor = 1000
-                    done_mask = torch.zeros_like(result, dtype=torch.bool, device=device)
-                    for i, u in enumerate(unique_values):
-                        result_tmp[i] = \
-                            F.interpolate((data[None] == u).float() * scale_factor, new_shape, mode=torch_mode,
-                                          antialias=False)[0]
-                        mask = result_tmp[i] > (0.7 * scale_factor)
-                        result[mask] = u.item()
-                        done_mask |= mask
-                    if not torch.all(done_mask):
-                        # print('resolving argmax', torch.sum(~done_mask), "voxels to go")
-                        undecided = result_tmp[:, ~done_mask]
-                        if seg_tiebreak == 'highest':
-                            # argmax reports the first maximum, so reverse the stack to get the last one
-                            winner = len(unique_values) - 1 - undecided.flip(0).argmax(0)
-                        else:
-                            winner = undecided.argmax(0)
-                        pick = unique_values[winner].to(result_dtype)
-                        if seg_tiebreak == 'nearest':
-                            # An exact tie carries no information, and argmax always resolves it to the
-                            # first (= smallest) label, which for a normal segmentation is background.
-                            # Every axis resampled by an even integer factor makes every boundary voxel
-                            # an exact 50/50 tie - in plane just as much as out of plane - so that
-                            # systematically erodes foreground and annihilates structures one voxel
-                            # thick. Nearest neighbour is the decision the separate-z path already makes
-                            # at those voxels: symmetric in the labels, and unbiased in volume.
-                            # result_tmp is float16, so a near tie can round into an exact one and take
-                            # this branch too. That is harmless - a near tie carries nearly no
-                            # information either - but it means this is not exclusively exact ties.
-                            # Only if the nearest neighbour is one of the tied labels, though: where three
-                            # or more labels meet it can be a label that lost. So it settles exactly the
-                            # voxels where its own label has the top score (a no-op where that label won
-                            # outright), read off the score stack with a gather.
-                            nn = F.interpolate(data[None].float(), new_shape, mode='nearest-exact')[0]
-                            nn = nn[~done_mask].to(unique_values.dtype)
-                            own = undecided.gather(0, torch.searchsorted(unique_values, nn)[None])[0]
-                            use_nn = own == undecided.max(0).values
-                            pick[use_nn] = nn[use_nn].to(result_dtype)
-                        result[~done_mask] = pick
                 elif torch_mode in ('bilinear', 'trilinear') and \
                         seg_corner_resampling_supported(data, unique_values, new_shape):
-                    # same output as the running argmax, at a cost that hardly grows with the number of labels
-                    # (see seg_corner_resampling.py)
-                    result = resample_seg_corners(data, new_shape, torch_mode, seg_tiebreak, unique_values,
-                                                  result_dtype, SEG_SCALE_FACTOR)
+                    # same output as the branches below, at a cost that hardly grows with the number of labels
+                    # (see seg_corner_resampling.py). Noise-like label maps go to those branches after all.
+                    branch = _resample_seg_running_argmax if memefficient_seg_resampling else _resample_seg_score_stack
+                    result = resample_seg_corners(
+                        data, new_shape, torch_mode, seg_tiebreak, unique_values, result_dtype, SEG_SCALE_FACTOR,
+                        fallback=lambda: branch(data, new_shape, torch_mode, seg_tiebreak, unique_values, result_dtype,
+                                                device),
+                        legacy=not memefficient_seg_resampling)
+                elif not memefficient_seg_resampling:
+                    result = _resample_seg_score_stack(data, new_shape, torch_mode, seg_tiebreak, unique_values,
+                                                       result_dtype, device)
                 else:
                     result = _resample_seg_running_argmax(data, new_shape, torch_mode, seg_tiebreak,
                                                           unique_values, result_dtype, device)
