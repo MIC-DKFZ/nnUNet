@@ -32,6 +32,16 @@ DATASET_JSON_PUBLIC_KEYS = ('name', 'description', 'license', 'license_per_sourc
 
 SCHEMA_VERSION = 1
 TODO = 'TODO'
+# nnU-Net's plans presets and what the model card calls their network. Any other plans are custom plans, which
+# hub.yaml must explain (variant_notes).
+STANDARD_PLANS = {'nnUNetPlans': 'U-Net (nnU-Net default)', 'nnUNetResEncUNetMPlans': 'ResEnc M',
+                  'nnUNetResEncUNetLPlans': 'ResEnc L', 'nnUNetResEncUNetXLPlans': 'ResEnc XL'}
+NETWORK_NAMES = {'ResidualEncoderUNet': 'ResEnc', 'PlainConvUNet': 'U-Net'}
+
+
+def custom_plans_variants(variants: Sequence[str]) -> List[str]:
+    """The variants (trainer__plans__configuration) whose plans are not one of nnU-Net's presets."""
+    return [v for v in variants if v.split('__')[1] not in STANDARD_PLANS]
 # a dataset's identity on the hub and what users type (`nnUNetv2_hub predict kits2019 ...`): lowercase words of
 # letters and digits joined by single hyphens, at most 40 characters. Checked by package and by register
 SHORT_NAME_RE = re.compile(r'(?=.{1,40}$)[a-z0-9]+(-[a-z0-9]+)*')
@@ -176,6 +186,10 @@ def hub_template(dataset_name: str, data_license: Optional[str], per_source: boo
         '# Only if no nnU-Net trainer can build the network: where the trainer lives and how to set it up.',
         '# {url: ..., commit: ..., instructions: ...}',
         'external_trainer: null',
+        '# Variants with custom plans (not nnUNetPlans or nnUNetResEncUNet{M,L,XL}Plans) need a note for the model card:',
+        '# which network preset they build on and what is custom (patch size, spacing, resampling, ...).',
+        'variant_notes: ' + ('{}' if not custom_plans_variants(variants) else
+                             '\n' + '\n'.join(f'  {v}: {TODO}' for v in custom_plans_variants(variants))),
         'citation: []',
     ]
     return '\n'.join(lines) + '\n'
@@ -261,6 +275,19 @@ def validate_hub_meta(meta: dict, dataset_name: str, variants: List[str]) -> Lis
         if unknown:
             problems.append(f'hub.yaml: inference_trainer names trainers no packaged variant was trained with: '
                             f'{unknown}')
+    notes = meta.get('variant_notes') or {}
+    if not isinstance(notes, dict) or not all(isinstance(k, str) and isinstance(t, str) for k, t in notes.items()):
+        problems.append('hub.yaml: variant_notes maps variant names to a note, e.g. {MyTrainer__myPlans__3d_fullres: '
+                        '"ResEnc L network with a 192x192x192 patch at 1.5 mm"}')
+    else:
+        unknown = sorted(set(notes) - set(variants))
+        if unknown:
+            problems.append(f'hub.yaml: variant_notes names variants that are not packaged: {unknown}')
+        for v in custom_plans_variants(variants):
+            if not (notes.get(v) or '').strip():
+                problems.append(f'hub.yaml: variant_notes needs a note for {v}: its plans ({v.split("__")[1]}) are '
+                                f'not one of nnU-Net\'s presets, so say which network preset they build on and what '
+                                f'is custom')
     return problems
 
 
@@ -366,6 +393,42 @@ def preview_allowed(dataset_meta: dict) -> Tuple[bool, str]:
     return True, 'the data license allows sharing adapted material with attribution'
 
 
+def _dims(values, digits: int = 3) -> str:
+    return ' x '.join(f'{round(float(v), digits):g}' for v in values) if values else '?'
+
+
+def network_label(variant_info: dict) -> str:
+    """What the model card calls the network of a variant: the preset of standard plans, else the network class."""
+    plans = variant_info.get('plans')
+    if plans in STANDARD_PLANS:
+        return STANDARD_PLANS[plans]
+    net = variant_info.get('network')
+    return f'{NETWORK_NAMES.get(net, net) if net else "network"}, custom plans `{plans}`'
+
+
+def variants_section(info: dict, hub_meta: dict) -> List[str]:
+    """Model card section: network, patch size and spacing of every variant, and the notes on custom plans."""
+    out = ['## Variants', '', 'The network sees the image resampled to the spacing below, in patches of the patch size; '
+           'the segmentation is written in the geometry of the input.', '',
+           '| Variant | Network | Patch size (voxels) | Spacing (mm) | Parameters | Test-time mirroring |',
+           '| --- | --- | --- | --- | --- | --- |']
+    for v, d in sorted(info['variants'].items()):
+        mirror = d.get('mirroring_axes')
+        params = f'{d["num_parameters"] / 1e6:.0f} M' if d.get('num_parameters') else '?'
+        out.append(f'| `{v}` | {network_label(d)} | {_dims(d.get("patch_size"))} | {_dims(d.get("spacing"))} | '
+                   f'{params} | {"axes " + ", ".join(map(str, mirror)) if mirror else "no"} |')
+    notes = hub_meta.get('variant_notes') or {}
+    custom = custom_plans_variants(sorted(info['variants']))
+    if custom:
+        out.append('')
+        for v in custom:
+            d = info['variants'][v]
+            extra = f', batch size {d["batch_size"]}' if d.get('batch_size') else ''
+            planner = f', planner `{d["planner"]}`' if d.get('planner') else ''
+            out.append(f'- `{v}` uses custom plans (`{d["plans"]}`{planner}{extra}): {notes.get(v, "").strip()}')
+    return out + ['']
+
+
 def render_readme(dataset_meta: dict, hub_meta: dict, info: dict, repo_id: Optional[str] = None) -> str:
     """The model card. repo_id (known when uploading) adds how to run exactly this repo."""
     lic, lic_name = hf_license(hub_meta['weights_license'])
@@ -402,6 +465,8 @@ def render_readme(dataset_meta: dict, hub_meta: dict, info: dict, repo_id: Optio
         out += [] if ext else ['## Trainer', '']
         out += [f'- `{v}` was trained with `{v.split("__")[0]}`; its network is built by `{t}`, which is part of '
                 f'nnU-Net.' for v, t in sorted(built_by.items())] + ['']
+
+    out += variants_section(info, hub_meta)
 
     out += ['## Input', '', '| Channel | Name |', '| --- | --- |']
     out += [f'| {k} | {v} |' for k, v in info['channel_names'].items()]

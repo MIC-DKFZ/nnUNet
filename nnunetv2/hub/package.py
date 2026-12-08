@@ -142,6 +142,9 @@ class _NetworkForChecks:
         self.patch_size = list(predictor.configuration_manager.patch_size)
         self.spacing = list(predictor.configuration_manager.spacing)
         self.num_parameters = sum(p.numel() for p in self.network.parameters())
+        self.network_class = predictor.configuration_manager.network_arch_class_name.split('.')[-1]
+        self.batch_size = predictor.configuration_manager.batch_size
+        self.planner = predictor.plans_manager.plans.get('experiment_planner_used')
 
 
 def _ships_with_nnunet(trainer: str) -> bool:
@@ -344,6 +347,7 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
             'cv_dice_per_label': {k: m['Dice'] for k, m in pooled['mean'].items()} if pooled else None,
             'mirroring_axes': list(net.mirroring_axes) if net.mirroring_axes else None,
             'patch_size': net.patch_size, 'spacing': net.spacing, 'num_parameters': net.num_parameters,
+            'network': net.network_class, 'batch_size': net.batch_size, 'planner': net.planner,
             'weights_half_precision': all(r['half_precision'] for r in weights_reports.values()),
         }
         del net

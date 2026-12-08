@@ -58,7 +58,7 @@ def _yaml_bytes(obj) -> bytes:
 
 
 VARIANT_INDEX_KEYS = ('trainer', 'inference_trainer', 'plans', 'configuration', 'cv_dice', 'cv_dice_per_label',
-                      'has_fold_all', 'mirroring_axes', 'num_parameters', 'patch_size', 'spacing',
+                      'has_fold_all', 'mirroring_axes', 'network', 'num_parameters', 'patch_size', 'spacing',
                       'weights_half_precision')
 
 

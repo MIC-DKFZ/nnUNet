@@ -128,18 +128,29 @@ def test_templates_and_validation():
     meta['data_changes'] = 'none'
     assert md.validate_dataset_meta(meta, 'Dataset005_Prostate', dataset_json) == []
 
-    hub = yaml.safe_load(md.hub_template('Dataset005_Prostate', 'CC-BY-SA-4.0', False, ['tr__p__3d_fullres']))
+    hub = yaml.safe_load(md.hub_template('Dataset005_Prostate', 'CC-BY-SA-4.0', False, ['tr__nnUNetPlans__3d_fullres']))
     assert hub['weights_license'] == 'CC-BY-SA-4.0'
-    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__p__3d_fullres']) == []
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres']) == []
     hub['recommended_variant'] = 'nope'
-    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__p__3d_fullres'])
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres'])
     hub['recommended_variant'] = None
     hub['inference_trainer'] = {'tr': 'nnUNetTrainer'}
-    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__p__3d_fullres']) == []
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres']) == []
     hub['inference_trainer'] = {'other': 'nnUNetTrainer'}  # no variant was trained with it
-    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__p__3d_fullres'])
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres'])
     hub['inference_trainer'] = ['nnUNetTrainer']
-    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__p__3d_fullres'])
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres'])
+    # custom plans need a note: the template asks for it, validation insists
+    custom = ['tr__nnUNetPlans__3d_fullres', 'tr__myPlans__3d_fullres']
+    hub = yaml.safe_load(md.hub_template('Dataset005_Prostate', 'CC-BY-SA-4.0', False, custom))
+    assert hub['variant_notes'] == {'tr__myPlans__3d_fullres': 'TODO'}
+    hub['variant_notes'] = {}
+    assert any('variant_notes needs a note for tr__myPlans__3d_fullres' in p
+               for p in md.validate_hub_meta(hub, 'Dataset005_Prostate', custom))
+    hub['variant_notes'] = {'tr__myPlans__3d_fullres': 'ResEnc L with a larger patch'}
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', custom) == []
+    hub['variant_notes']['nope__x__3d_fullres'] = 'x'
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', custom)
 
 
 # ---- client: names, variants, inputs -------------------------------------------------------------------------------
@@ -460,11 +471,23 @@ def test_cards_without_cross_validation():
             'cross_validation': False, 'default_variant': v,
             'variants': {v: {'trainer': 'nnUNetTrainer', 'inference_trainer': None, 'plans': 'nnUNetPlans',
                              'cv_dice': None, 'cv_dice_per_label': None, 'has_fold_all': True,
-                             'mirroring_axes': None}}}
+                             'mirroring_axes': None, 'patch_size': [192, 192, 192],
+                             'spacing': [1.5, 1.5000000123, 1.5], 'num_parameters': 102451200,
+                             'network': 'PlainConvUNet'}}}
     card = md.render_readme(dataset_meta, {'weights_license': 'CC-BY-NC-4.0'}, info)
     assert '## Cross-validation results' not in card and CV_DICE_DEFINITION not in card
     assert 'not cross-validated' in card and 'all 1683 training cases' in card and 'no cross-validation' in card
     assert f'runs `{v}` with fold_all.' in card  # no test-time mirroring
+    assert f'| `{v}` | U-Net (nnU-Net default) | 192 x 192 x 192 | 1.5 x 1.5 x 1.5 | 102 M | no |' in card
+    # custom plans: network class, plans, planner and the note from hub.yaml
+    w = 'nnUNetTrainer__myPlans__3d_fullres'
+    info['variants'][w] = dict(info['variants'][v], plans='myPlans', network='ResidualEncoderUNet', batch_size=16,
+                               planner='myPlanner', mirroring_axes=[0, 1, 2])
+    card = md.render_readme(dataset_meta, {'weights_license': 'CC-BY-NC-4.0',
+                                           'variant_notes': {w: 'ResEnc L network, larger patch.'}}, info)
+    assert f'| `{w}` | ResEnc, custom plans `myPlans` | 192 x 192 x 192 | 1.5 x 1.5 x 1.5 | 102 M | axes 0, 1, 2 |' in card
+    assert f'- `{w}` uses custom plans (`myPlans`, planner `myPlanner`, batch size 16): ResEnc L network, larger patch.' in card
+    del info['variants'][w]
     ds = {'short_name': 'release-x', 'description': 'd', 'source': {'name': 'X', 'url': 'https://x.org'},
           'license': 'CC-BY-NC-4.0', 'license_per_source': {}, 'data_changes': 'none', 'obligations': [],
           'citation': [], 'labels': {'liver': 'liver'}, 'label_values': {'liver': 1}, 'models': ['MIC-DKFZ/x']}

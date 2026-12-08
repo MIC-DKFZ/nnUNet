@@ -91,7 +91,9 @@ def _info(args):
                  'CV Dice)'))
     for v, d in sorted(record['variants'].items(), key=lambda x: -(x[1]['cv_dice'] or 0)):
         half = d.get('weights_half_precision')
-        text.append(f'    {v}: CV Dice {cv_dice_text(d["cv_dice"])}, {d["num_parameters"] / 1e6:.0f} M parameters, '
+        text.append(f'    {v}: CV Dice {cv_dice_text(d["cv_dice"])}, ' +
+                    (f'{d["network"]}, ' if d.get('network') else '') +
+                    f'{d["num_parameters"] / 1e6:.0f} M parameters, '
                     f'patch {d["patch_size"]}, spacing {d["spacing"]}, '
                     f'mirroring {"yes" if d["mirroring_axes"] else "no"}, '
                     f'fold_all {"yes" if d["has_fold_all"] else "no"}' +
