@@ -1,5 +1,15 @@
 # Changes that affect custom trainers
 
+## `-num_gpus X`: the launcher passes SIGUSR1 on to its workers
+
+The process that `nnUNetv2_train -num_gpus X` starts spawns one worker per GPU. It used to have no `SIGUSR1` handler,
+so the signal terminated it, and its workers died with it before they could write a checkpoint. It now passes the
+signal on to the workers (`spawn_forwarding_sigusr1` in `nnunetv2/run/run_training.py`), so signalling the launcher,
+or every process of the job, stops the training gracefully like signalling a worker does. The workers start with
+`SIGUSR1` ignored until `nnUNetTrainer.__init__` installs its handler. A custom trainer that installs no handler
+(overriding `_install_exit_signal_handler`) now ignores `SIGUSR1` in `-num_gpus` runs, where the signal used to kill
+the worker. Nothing changes for single-GPU training and `torchrun`.
+
 ## DDP: W&B runs on global rank 0 only
 
 With `nnUNet_wandb_enabled=1`, `nnUNetTrainer` now creates the W&B logger on global rank 0 only

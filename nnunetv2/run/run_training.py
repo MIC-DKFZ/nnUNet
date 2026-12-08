@@ -1,6 +1,7 @@
 import inspect
 import multiprocessing
 import os
+import signal
 import socket
 from dataclasses import dataclass
 from functools import partial
@@ -244,6 +245,44 @@ def run_intranode_ddp(rank: int, trainer_factory: Callable[[torch.device], nnUNe
             dist.destroy_process_group()
 
 
+def spawn_forwarding_sigusr1(fn: Callable, args: tuple, nprocs: int) -> None:
+    """
+    mp.spawn(fn, args=args, nprocs=nprocs, join=True), with SIGUSR1 passed on to the spawned processes.
+
+    The launcher of a `-num_gpus X` training is itself a process of the job, and without a handler SIGUSR1 terminates
+    it. Its workers then die with it (torch sets PDEATHSIG on them) before they reach the epoch boundary where they
+    would write a checkpoint. A scheduler that signals every process of a job, or only the one it started, hit this.
+    So the launcher catches SIGUSR1 and sends it to every worker, which stop the way a signalled rank always does
+    (see nnUNetTrainer._exit_signal_received). A worker that is signalled directly as well only sets its flag twice.
+
+    The workers are fresh interpreters (spawn). A handler of ours would be reset to the default action in them, but an
+    ignored signal stays ignored across exec. So they start with SIGUSR1 ignored, until the trainer installs its
+    handler: a signal that arrives before that (startup, process group creation, dataset loading) is dropped instead
+    of killing a rank. The same holds for the launcher in the moment between starting the workers and installing the
+    forwarding handler.
+    """
+    if not hasattr(signal, 'SIGUSR1'):  # Windows
+        mp.spawn(fn, args=args, nprocs=nprocs, join=True)
+        return
+    previous = signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+    try:
+        context = mp.spawn(fn, args=args, nprocs=nprocs, join=False)
+
+        def forward(signum, frame):
+            # nothing that takes a lock in here: the handler interrupts the main thread at an arbitrary point
+            for p in context.processes:
+                try:
+                    os.kill(p.pid, signum)
+                except OSError:  # already gone
+                    pass
+
+        signal.signal(signal.SIGUSR1, forward)
+        while not context.join():
+            pass
+    finally:
+        signal.signal(signal.SIGUSR1, previous)
+
+
 def launch_training(trainer_factory: Callable[[torch.device], nnUNetTrainer], device: torch.device,
                     num_gpus: int, options: TrainingRunOptions) -> None:
     """
@@ -289,7 +328,7 @@ def launch_training(trainer_factory: Callable[[torch.device], nnUNetTrainer], de
             print(f"using port {port}")
             os.environ['MASTER_PORT'] = port  # str(port)
 
-        mp.spawn(run_intranode_ddp, args=(trainer_factory, num_gpus, options), nprocs=num_gpus, join=True)
+        spawn_forwarding_sigusr1(run_intranode_ddp, (trainer_factory, num_gpus, options), num_gpus)
 
 
 def trainer_from_args(dataset_name_or_id, configuration, fold, trainer_name, plans_identifier,
