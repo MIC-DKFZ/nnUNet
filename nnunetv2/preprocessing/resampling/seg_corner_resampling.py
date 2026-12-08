@@ -25,7 +25,7 @@ Nothing here reproduces the interpolation arithmetic: every score is computed by
 only read where its input equals the reference's input at every voxel it is computed from. The scores are converted
 and compared as the reference does (float16 for torch, float64 for skimage). This only relies on an output voxel
 depending on no input voxels but its corners. Where floating point rounding could move a corner (a source coordinate
-within _EPS of an integer), both neighbours count as corners (3 per axis instead of 2), which only makes the
+within _eps() of an integer), both neighbours count as corners (3 per axis instead of 2), which only makes the
 conditions above stricter.
 
 Several channels (in nnU-Net: the in-plane step of the torch path's separate z, where the channels are the z slices;
@@ -42,8 +42,8 @@ The nearest neighbour for the 'nearest' tie-break comes from the reference's own
 map (same call, same shape: nearest-exact for torch, order 0 resize for skimage). Per-axis index tables taken from torch on thinner volumes are not the same: at an
 exact .5 coordinate (2 -> 55, output 27) torch's kernels for different shapes round to different neighbours.
 
-Covers CPU tensors, integer valued labels that fit the result dtype, and extents up to MAX_EXTENT per axis
-(supported(), resize_segmentation_supported()); anything else stays on the reference path. Order 1 only for the
+Covers CPU tensors and integer valued labels that fit the result dtype (supported(), resize_segmentation_supported());
+anything else stays on the reference path. Order 1 only for the
 skimage path: higher orders run a spline prefilter over the whole image, so an output voxel depends on all of it.
 """
 from typing import List, Sequence, Tuple
@@ -53,9 +53,16 @@ import torch
 from torch.nn import functional as F
 
 _EPS = 1e-3
-# Largest extent per axis the tolerance above is argued for: torch computes source coordinates in float32, so their
-# rounding grows with the extent (about extent * 2^-23 voxels), which stays well below _EPS up to here.
-MAX_EXTENT = 4096
+
+
+def _eps(n_in: int) -> float:
+    """
+    How close to an integer a source coordinate must be for a corner to possibly move. torch computes the coordinates
+    in float32 (scipy in float64), so their rounding grows with the extent: about n_in * 2^-23 voxels, 5e-4 at 4096.
+    _EPS covers that with a margin of 2 up to 4096, and the margin is kept beyond by growing with the extent.
+    """
+    return _EPS * max(1., n_in / 4096)
+
 # torch path, measured on a CT label map (512 x 512 x 365 -> 295 x 295 x 608, 8 threads), against the reference: as
 # fast at 2-3 labels, 1.4x at 4, 1.8x at 6, 3.2x at 12, 20x at 100. Below MIN_LABELS the gain is small, and the
 # datasets most people train on stay on the reference path.
@@ -78,8 +85,6 @@ MAX_BOUNDARY_BYTES_PER_VOXEL_RESIZE = 8.0
 def supported(data: torch.Tensor, unique_values: torch.Tensor, new_shape: Sequence[int]) -> bool:
     if data.device.type != 'cpu' or len(unique_values) < MIN_LABELS or data.dtype == torch.bool:
         return False
-    if max(max(data.shape[1:]), max(new_shape)) > MAX_EXTENT:
-        return False
     u = unique_values
     if u.dtype.is_floating_point and not bool(torch.all(u == torch.round(u))):
         return False
@@ -92,7 +97,7 @@ def supported(data: torch.Tensor, unique_values: torch.Tensor, new_shape: Sequen
 def _axis_candidates(n_in: int, n_out: int) -> torch.Tensor:
     """
     (n_out, k) input indices along one axis that F.interpolate(linear, align_corners=False) may read for each output
-    index: k = 2 (the two corners), k = 3 if some source coordinate is within _EPS of an integer r (r - 1, r, r + 1
+    index: k = 2 (the two corners), k = 3 if some source coordinate is within _eps(n_in) of an integer r (r - 1, r, r + 1
     for those; the two corners and a duplicate for the others), k = 1 if the axis is not resampled (torch reads a
     second corner there as well, but with a weight of exactly 0).
     """
@@ -105,7 +110,7 @@ def _axis_candidates(n_in: int, n_out: int) -> torch.Tensor:
     # at r = 0 the two corners (0, 1) cover either outcome already, as torch clamps a negative coordinate to 0; and
     # upsampling has its first output there on every axis. At r = n_in - 1 they do not: a coordinate that is n_in - 1
     # in float64 can come out just below it in torch's float32 (2 -> 50: output 37), which reads n_in - 2 as well.
-    near = (np.abs(src - r) < _EPS) & (r >= 1)
+    near = (np.abs(src - r) < _eps(n_in)) & (r >= 1)
     if not near.any():
         cols = [i0, i1]
     else:
@@ -407,8 +412,6 @@ def resample_seg_corners(data: torch.Tensor, new_shape: Sequence[int], torch_mod
 def resize_segmentation_supported(segmentation: np.ndarray, labels: np.ndarray, new_shape: Sequence[int]) -> bool:
     """for resize_segmentation_corners: like supported(), with batchgenerators' unique_labels and its result dtype"""
     if segmentation.dtype == bool or len(labels) < MIN_LABELS_RESIZE:
-        return False
-    if max(max(segmentation.shape), max(new_shape)) > MAX_EXTENT:
         return False
     if labels.dtype.kind == 'f' and not np.all(labels == np.round(labels)):
         return False

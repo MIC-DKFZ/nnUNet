@@ -109,6 +109,14 @@ class TestSegCornerResamplingMatchesRunningArgmax(unittest.TestCase):
             self.assertTrue(ref.called)
         self.assertTrue(torch.equal(out, _reference(data, [15, 7, 13], 'lowest')[0]))
 
+    def test_long_axis(self):
+        """beyond 4096 voxels the tolerance for corners that rounding can move grows with the extent"""
+        rng = np.random.default_rng(14)
+        lab = np.repeat(rng.integers(0, 10, 700), 9)[:6000]  # runs of 9 voxels, 10 labels
+        data = torch.from_numpy(np.stack([lab, np.roll(lab, 4)]).astype(np.float32))[None]  # (1, 2, 6000)
+        for n_out in (6001, 5000, 2000, 12001):
+            self._check(data, [3, n_out])
+
     def test_nearest_neighbour_at_an_exact_half(self):
         """
         2 -> 55 puts output 27 exactly between the two inputs; torch's nearest-exact kernel picks a different side for
@@ -225,7 +233,7 @@ class TestResizeSegmentationCorners(unittest.TestCase):
         self.assertFalse(scr.resize_segmentation_supported(seg, np.arange(2, dtype=np.float32), (6, 6, 6)))
         self.assertFalse(scr.resize_segmentation_supported(seg, np.arange(5) + 0.5, (6, 6, 6)))
         self.assertFalse(scr.resize_segmentation_supported(seg, np.arange(5) + 40000., (6, 6, 6)))
-        self.assertFalse(scr.resize_segmentation_supported(seg, np.arange(5.), (6, 6, scr.MAX_EXTENT + 1)))
+        self.assertTrue(scr.resize_segmentation_supported(seg, np.arange(5.), (6, 6, 10000)))
 
     def test_noise_like_maps_fall_back(self):
         from batchgenerators.augmentations.utils import resize_segmentation
@@ -254,6 +262,23 @@ class TestCornerCandidatesCoverWhatTorchReads(unittest.TestCase):
                 self.assertTrue(read <= set(t[o].tolist()), f'{n_in}->{n_out} output {o}: {read} vs {t[o]}')
 
 
+class TestCornerCandidatesOnLongAxes(unittest.TestCase):
+    def test_torch_reads_only_the_candidates(self):
+        """as TestCornerCandidatesCoverWhatTorchReads, for extents beyond 4096, probing blocks of input voxels"""
+        for n_in, n_out in ((6000, 6001), (8192, 3001), (20000, 20003), (5000, 15000)):
+            t = scr._axis_candidates(n_in, n_out)
+            reads = [set() for _ in range(n_out)]
+            for start in range(0, n_in, 512):
+                idx = torch.arange(start, min(start + 512, n_in))
+                eye = torch.zeros((1, len(idx), n_in))
+                eye[0, torch.arange(len(idx)), idx] = 1
+                w = F.interpolate(eye, size=n_out, mode='linear', align_corners=False)[0]  # (block, output)
+                for j, o in torch.nonzero(w).tolist():
+                    reads[o].add(int(idx[j]))
+            for o in range(n_out):
+                self.assertTrue(reads[o] <= set(t[o].tolist()), f'{n_in}->{n_out} output {o}: {reads[o]} vs {t[o]}')
+
+
 class TestSegCornerResamplingDispatch(unittest.TestCase):
     def test_supported(self):
         many = torch.arange(10, dtype=torch.float32)
@@ -262,7 +287,7 @@ class TestSegCornerResamplingDispatch(unittest.TestCase):
         self.assertFalse(scr.supported(data, many[:scr.MIN_LABELS - 1], (6, 6, 6)))
         self.assertFalse(scr.supported(data, many + 0.5, (6, 6, 6)))
         self.assertFalse(scr.supported(data, many + 40000, (6, 6, 6)))
-        self.assertFalse(scr.supported(data, many, (6, 6, scr.MAX_EXTENT + 1)))
+        self.assertTrue(scr.supported(data, many, (6, 6, 10000)))
         self.assertFalse(scr.supported(data.bool(), many, (6, 6, 6)))
         self.assertTrue(scr.supported(torch.zeros((3, 5, 5, 5)), many, (6, 6, 6)))
         # labels must fit the result dtype the caller derives from the largest label
