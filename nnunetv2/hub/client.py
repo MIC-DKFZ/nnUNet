@@ -32,6 +32,7 @@ import numpy as np
 
 from nnunetv2.hub.metadata import NNUNET_CITATION
 from nnunetv2.hub.registry import DEFAULT_REGISTRY, REGISTRY_REPO_TYPE
+from nnunetv2.hub.results import cv_dice_text
 
 CACHE_DIR = os.environ.get('nnUNet_hub_cache', os.path.join(os.path.expanduser('~'), '.cache', 'nnunet_hub'))
 
@@ -322,7 +323,7 @@ def check_trainer(index: dict, record: dict, variant: str) -> None:
               if not by_repo[r]['needs_external_trainer']]
     if others:
         msg.append(f'The best model of {record["dataset"]} that runs without it: {others[0]["repo_id"]} '
-                   f'(CV Dice {others[0]["cv_dice"]:.4f}).')
+                   f'(CV Dice {cv_dice_text(others[0]["cv_dice"])}).')
     raise HubError('\n'.join(msg))
 
 
@@ -484,7 +485,9 @@ class HubModel:
         lines = [f'nnU-Net hub model {r["repo_id"]}@{self.revision[:8]} ({r["tier"]}), dataset {r["dataset"]}',
                  f'  variant {self.variant}, folds {",".join(map(str, self.folds))}, test-time mirroring '
                  f'{"on" if self.tta else "off"}, {self.backend} predictor ({self.backend_reason})',
-                 f'  CV Dice {r["variants"][self.variant]["cv_dice"]:.4f} (pooled 5-fold cross-validation)',
+                 f'  CV Dice {cv_dice_text(r["variants"][self.variant]["cv_dice"])} (pooled 5-fold cross-validation)'
+                 if r.get('cross_validation', True) else
+                 '  no cross-validation (one network trained on all training cases, no CV Dice)',
                  f'  weights license {r["weights_license"]}; trained on data licensed {ds["license"]}']
         if ds.get('acknowledgement'):
             lines.append(f'  acknowledgement required: {ds["acknowledgement"]}')

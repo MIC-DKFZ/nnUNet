@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
-from nnunetv2.hub.results import CV_DICE_DEFINITION
+from nnunetv2.hub.results import CV_DICE_DEFINITION, cv_dice_text
 
 NNUNET_CITATION = ('Isensee, F., Jaeger, P. F., Kohl, S. A., Petersen, J., & Maier-Hein, K. H. (2021). nnU-Net: a '
                    'self-configuring method for deep learning-based biomedical image segmentation. Nature Methods, '
@@ -410,15 +410,25 @@ def render_readme(dataset_meta: dict, hub_meta: dict, info: dict, repo_id: Optio
     rco = info.get('regions_class_order')
     out += ['## Labels', ''] + label_table(dataset_meta['labels'], label_values(info['labels'], rco), bool(rco)) + ['']
 
-    out += ['## Cross-validation results', '', CV_DICE_DEFINITION, '']
-    if dataset_meta.get('results_note'):
-        out += [f'**Note:** {dataset_meta["results_note"]}', '']
-    out += ['| Variant | CV Dice | fold_all |', '| --- | --- | --- |']
-    for v, d in sorted(info['variants'].items(), key=lambda x: -(x[1]['cv_dice'] or 0)):
-        mark = ' (default)' if v == default else ''
-        out.append(f'| `{v}`{mark} | {d["cv_dice"]:.4f} | {"yes" if d["has_fold_all"] else "no"} |')
-    out += ['', 'Every fold\'s validation predictions and summary.json (per-label and per-case values) are in '
-            'this repo, next to the splits.', '']
+    if not info.get('cross_validation', True):
+        n = info.get('num_training_cases')
+        out += ['## Results', '', f'This model was not cross-validated: each variant is one network trained on all '
+                f'{str(n) + " " if n else ""}training cases (`fold_all`), so there is no CV Dice and it is not ranked '
+                f'against other models.', '']
+        if dataset_meta.get('results_note'):
+            out += [f'**Note:** {dataset_meta["results_note"]}', '']
+        out += ['| Variant |', '| --- |'] + [f'| `{v}`{" (default)" if v == default else ""} |'
+                                             for v in sorted(info['variants'])] + ['']
+    else:
+        out += ['## Cross-validation results', '', CV_DICE_DEFINITION, '']
+        if dataset_meta.get('results_note'):
+            out += [f'**Note:** {dataset_meta["results_note"]}', '']
+        out += ['| Variant | CV Dice | fold_all |', '| --- | --- | --- |']
+        for v, d in sorted(info['variants'].items(), key=lambda x: -(x[1]['cv_dice'] or 0)):
+            mark = ' (default)' if v == default else ''
+            out.append(f'| `{v}`{mark} | {cv_dice_text(d["cv_dice"])} | {"yes" if d["has_fold_all"] else "no"} |')
+        out += ['', 'Every fold\'s validation predictions and summary.json (per-label and per-case values) are in '
+                'this repo, next to the splits.', '']
 
     out += ['## Training data', '']
     src = dataset_meta['source']

@@ -26,6 +26,11 @@ CV_DICE_DEFINITION = (
     "comparable with challenge metrics such as lesion-wise Dice.")
 
 
+def cv_dice_text(value: Optional[float]) -> str:
+    """CV Dice for display. None: the model has no cross-validation, or no label occurs in any reference case."""
+    return 'n/a' if value is None else f'{value:.4f}'
+
+
 def case_id(summary_entry: dict, file_ending: str) -> str:
     name = os.path.basename(summary_entry['prediction_file'])
     if not name.endswith(file_ending):

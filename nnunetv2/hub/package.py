@@ -20,6 +20,10 @@ A variant is packaged only with a complete 5-fold cross-validation: every fold's
 and summary.json, and validation cases that match splits_final.json. Without that its results could not be compared
 with other models of the dataset. fold_all is optional.
 
+Exception, on request only (fold_all_only, `--fold-all-only`): models that were never cross-validated, e.g. a release
+model trained on all cases. Then every variant consists of its fold_all checkpoint (and progress.png) alone: no
+splits_final.json, no validation results, CV Dice None, and the cards say that there is no cross-validation.
+
 Left out on purpose: debug.json and absolute paths (summary.json lists the full paths of the prediction and reference
 files; they are cut to file names), fold_all/validation (it predicts its own training cases), pickles, optimizer
 state, checkpoint_best/latest, and everything in the training copy of dataset.json that nnU-Net does not read
@@ -107,6 +111,15 @@ def check_variant(variant_dir: str, splits: List[dict]) -> List[str]:
     return problems
 
 
+def check_variant_fold_all_only(variant_dir: str) -> List[str]:
+    """check_variant for models without cross-validation: the JSONs and the fold_all checkpoint."""
+    problems = [f'{f} missing' for f in ('plans.json', 'dataset.json', 'dataset_fingerprint.json')
+                if not isfile(join(variant_dir, f))]
+    if find_checkpoint_file(join(variant_dir, 'fold_all', CHECKPOINT)) is None:
+        problems.append('fold_all: no checkpoint_final')
+    return problems
+
+
 def _copy(src: str, dst: str) -> None:
     maybe_mkdir_p(os.path.dirname(dst))
     shutil.copyfile(src, dst)
@@ -115,11 +128,11 @@ def _copy(src: str, dst: str) -> None:
 class _NetworkForChecks:
     """The network of a variant, built the way the predictor builds it, plus the shape of one input patch."""
 
-    def __init__(self, variant_dir: str, device: torch.device):
+    def __init__(self, variant_dir: str, device: torch.device, fold=0):
         from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
         predictor = nnUNetPredictor(device=device, perform_everything_on_device=device.type == 'cuda',
                                     allow_tqdm=False)
-        predictor.initialize_from_trained_model_folder(variant_dir, use_folds=(0,), checkpoint_name=CHECKPOINT)
+        predictor.initialize_from_trained_model_folder(variant_dir, use_folds=(fold,), checkpoint_name=CHECKPOINT)
         # the plain module: the predictor wraps it in torch.compile when nnUNet_compile is set
         self.network = unwrap_network(predictor.network)
         self.mirroring_axes = predictor.allowed_mirroring_axes
@@ -168,13 +181,13 @@ def _write_weights(src_ckpt: str, dst_ckpt: str, net: _NetworkForChecks, keep_fp
 
 
 def _check_inference_trainer(variant: str, inference_trainer: str, src_ckpt: str, net: _NetworkForChecks,
-                             dst: str, device: torch.device) -> None:
+                             dst: str, device: torch.device, fold=0) -> None:
     """
     The packaged variant, loaded the way users load it (its network built by inference_trainer), must compute what
     the network of the training trainer computes with the same weights.
     """
     try:
-        packaged = _NetworkForChecks(dst, device)
+        packaged = _NetworkForChecks(dst, device, fold)
     except Exception as e:
         raise PackagingError(f'{variant}: nnU-Net cannot load the packaged model with {inference_trainer}: '
                              f'{short_error(e)}')
@@ -189,10 +202,13 @@ def _check_inference_trainer(variant: str, inference_trainer: str, src_ckpt: str
 
 
 def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] = None, keep_fp32: bool = False,
-            device: Optional[torch.device] = None) -> Optional[dict]:
+            device: Optional[torch.device] = None, fold_all_only: bool = False) -> Optional[dict]:
     """
     Packages `dataset` into `output_folder`. Returns model_info, or None if the hand-filled files still need answers
     (they are written as templates, and what is missing is printed).
+
+    fold_all_only: package only fold_all of every variant, for models without a cross-validation (see the module
+    docstring). Needs no splits_final.json.
     """
     device = device or (torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu'))
     dataset_name = str(maybe_convert_to_dataset_name(dataset))  # may come back as np.str_
@@ -200,12 +216,15 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
     if not isdir(results_dir):
         raise PackagingError(f'{results_dir} does not exist')
 
-    splits_file = join(nnUNet_preprocessed, dataset_name, 'splits_final.json')
-    if not isfile(splits_file):
-        raise PackagingError(f'{splits_file} not found. Hub models need the splits their cross-validation used.')
-    splits = load_json(splits_file)
-    if len(splits) < len(CV_FOLDS):
-        raise PackagingError(f'{splits_file} has {len(splits)} folds, hub models need a 5-fold cross-validation')
+    splits = None
+    if not fold_all_only:
+        splits_file = join(nnUNet_preprocessed, dataset_name, 'splits_final.json')
+        if not isfile(splits_file):
+            raise PackagingError(f'{splits_file} not found. Hub models need the splits their cross-validation used '
+                                 f'(models without a cross-validation: fold_all_only).')
+        splits = load_json(splits_file)
+        if len(splits) < len(CV_FOLDS):
+            raise PackagingError(f'{splits_file} has {len(splits)} folds, hub models need a 5-fold cross-validation')
 
     available = find_variants(results_dir)
     requested = list(variants) if variants else available
@@ -214,7 +233,8 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
         raise PackagingError(f'not found in {results_dir}: {unknown}. Available: {available}')
     complete = []
     for v in requested:
-        problems = check_variant(join(results_dir, v), splits)
+        problems = check_variant_fold_all_only(join(results_dir, v)) if fold_all_only else \
+            check_variant(join(results_dir, v), splits)
         if problems:
             msg = f'{v} is incomplete:\n  ' + '\n  '.join(problems)
             if variants:  # explicitly asked for
@@ -223,7 +243,8 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
         else:
             complete.append(v)
     if not complete:
-        raise PackagingError(f'{dataset_name}: no variant with a complete 5-fold cross-validation')
+        raise PackagingError(f'{dataset_name}: no variant with ' +
+                             ('a fold_all checkpoint' if fold_all_only else 'a complete 5-fold cross-validation'))
 
     # hand-filled files first: no point converting weights while answers are missing
     maybe_mkdir_p(output_folder)
@@ -266,14 +287,17 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
 
     out_dataset = join(output_folder, dataset_name)
     maybe_mkdir_p(out_dataset)
-    save_json(splits[:len(CV_FOLDS)], join(out_dataset, 'splits_final.json'), sort_keys=False)
+    if splits is not None:
+        save_json(splits[:len(CV_FOLDS)], join(out_dataset, 'splits_final.json'), sort_keys=False)
     info = {'schema_version': md.SCHEMA_VERSION, 'dataset': dataset_name,
             'nnunet_version': importlib.metadata.version('nnunetv2'),
             'file_ending': training_dataset_json['file_ending'],
             'channel_names': training_dataset_json['channel_names'],
             'labels': {k: v for k, v in training_dataset_json['labels'].items()},
             'regions_class_order': training_dataset_json.get('regions_class_order'),
-            'num_training_cases': sum(len(s['val']) for s in splits[:len(CV_FOLDS)]),
+            'num_training_cases': sum(len(s['val']) for s in splits[:len(CV_FOLDS)]) if splits is not None else
+            training_dataset_json.get('numTraining'),
+            'cross_validation': not fold_all_only,
             'variants': {}}
 
     for v in complete:
@@ -283,8 +307,8 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
             _copy(join(src, f), join(dst, f))
         save_json(public_json, join(dst, 'dataset.json'), sort_keys=False)
         file_ending = training_dataset_json['file_ending']
-        summaries = []
-        for fold in CV_FOLDS:
+        summaries, pooled = [], None
+        for fold in ([] if fold_all_only else CV_FOLDS):
             summary = strip_paths(load_json(join(src, f'fold_{fold}', 'validation', 'summary.json')))
             summaries.append(summary)
             for c in summary['metric_per_case']:
@@ -292,14 +316,16 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
                 _copy(join(src, f'fold_{fold}', 'validation', name), join(dst, f'fold_{fold}', 'validation', name))
             maybe_mkdir_p(join(dst, f'fold_{fold}', 'validation'))
             save_json(summary, join(dst, f'fold_{fold}', 'validation', 'summary.json'), sort_keys=True)
-        pooled = pool_summaries(summaries)
-        maybe_mkdir_p(join(dst, CV_FOLDER))
-        save_json(pooled, join(dst, CV_FOLDER, 'summary.json'), sort_keys=True)
+        if summaries:
+            pooled = pool_summaries(summaries)
+            maybe_mkdir_p(join(dst, CV_FOLDER))
+            save_json(pooled, join(dst, CV_FOLDER, 'summary.json'), sort_keys=True)
 
         trainer, plans, configuration = convert_identifier_to_trainer_plans_config(v)
         inference_trainer = inference_trainers.get(trainer)
-        net = _NetworkForChecks(src, device)
-        folds = list(CV_FOLDS) + (['all'] if find_checkpoint_file(join(src, 'fold_all', CHECKPOINT)) else [])
+        folds = ['all'] if fold_all_only else \
+            list(CV_FOLDS) + (['all'] if find_checkpoint_file(join(src, 'fold_all', CHECKPOINT)) else [])
+        net = _NetworkForChecks(src, device, folds[0])
         weights_reports = {}
         for fold in folds:
             src_ckpt = find_checkpoint_file(join(src, f'fold_{fold}', CHECKPOINT))
@@ -309,13 +335,13 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
             if isfile(join(src, f'fold_{fold}', 'progress.png')):
                 _copy(join(src, f'fold_{fold}', 'progress.png'), join(dst, f'fold_{fold}', 'progress.png'))
             if inference_trainer and fold == folds[0]:
-                _check_inference_trainer(v, inference_trainer, src_ckpt, net, dst, device)
+                _check_inference_trainer(v, inference_trainer, src_ckpt, net, dst, device, fold)
         info['variants'][v] = {
             'trainer': trainer, 'inference_trainer': inference_trainer, 'plans': plans,
             'configuration': configuration,
             'folds': [str(f) for f in folds], 'has_fold_all': 'all' in folds,
-            'cv_dice': ranking_dice(pooled),
-            'cv_dice_per_label': {k: m['Dice'] for k, m in pooled['mean'].items()},
+            'cv_dice': ranking_dice(pooled) if pooled else None,
+            'cv_dice_per_label': {k: m['Dice'] for k, m in pooled['mean'].items()} if pooled else None,
             'mirroring_axes': list(net.mirroring_axes) if net.mirroring_axes else None,
             'patch_size': net.patch_size, 'spacing': net.spacing, 'num_parameters': net.num_parameters,
             'weights_half_precision': all(r['half_precision'] for r in weights_reports.values()),

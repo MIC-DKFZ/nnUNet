@@ -96,7 +96,8 @@ where it matters (an unclear boundary, an unexpected finding), rerun that case w
 
 A model runs the network trained on all training cases (`fold all`) if there is one, otherwise the 5
 cross-validation networks as an ensemble; `info` says which. The CV Dice always comes from the 5 cross-validation
-networks on cases they did not see.
+networks on cases they did not see. A few models were never cross-validated (only `fold all`): they have no CV Dice
+(shown as n/a) and their card says so.
 
 From Python:
 

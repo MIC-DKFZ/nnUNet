@@ -9,7 +9,8 @@ The registry: the one Hugging Face repo the hub's search, info and predict start
 
 A dataset is identified by the short_name in its dataset.yaml. The first model of a dataset brings the dataset's
 dataset.yaml and splits_final.json. Every further model of that dataset must use exactly these cases and splits, so
-cross-validation results of all models of a dataset are comparable.
+cross-validation results of all models of a dataset are comparable. A model without a cross-validation (packaged
+fold_all_only) has no splits; it can only be registered as a dataset of its own.
 
 Official models (MIC-DKFZ) are committed directly. Everyone else opens a pull request on the registry
 (create_pr=True); after merging it, a maintainer runs `nnUNetv2_hub build-index`, which regenerates index.json and
@@ -23,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 import yaml
 
 from nnunetv2.hub.metadata import SHORT_NAME_RE, label_table, label_values, model_citations, usage_lines
-from nnunetv2.hub.results import CV_DICE_DEFINITION
+from nnunetv2.hub.results import CV_DICE_DEFINITION, cv_dice_text
 
 DEFAULT_REGISTRY = os.environ.get('nnUNet_hub_registry', 'MIC-DKFZ/nnUNet_hub')
 OFFICIAL_NAMESPACE = 'MIC-DKFZ'
@@ -84,6 +85,7 @@ def _model_record(entry: dict, token=None) -> Tuple[dict, dict]:
         'citation': model_citations(info) + list(hub.get('citation') or []),
         'default_variant': info['default_variant'], 'best_variant': best,
         'cv_dice': info['variants'][best]['cv_dice'],
+        'cross_validation': info.get('cross_validation', True),
         'needs_external_trainer': bool(hub.get('external_trainer')),
         'external_trainer': hub.get('external_trainer') or None,  # url, commit, instructions
         'nnunet_version': info['nnunet_version'],
@@ -143,15 +145,19 @@ def render_dataset_card(ds: dict, models: List[dict]) -> str:
         out.append(f'- Training cases: {ds["num_training_cases"]}')
     out += ['', '## Labels', ''] + label_table(ds['labels'], ds.get('label_values') or {},
                                                 ds.get('region_based', False))
+    cross_validated = any(by_repo[r].get('cross_validation', True) for r in ds['models'])
     out += ['', '## Models', '', 'Ranked by CV Dice (below). All models of this dataset use the same splits '
-            '(splits_final.json in this folder).', '',
+            '(splits_final.json in this folder).' if cross_validated or not ds['models'] else
+            'Not cross-validated: the model is one network trained on all training cases (fold_all), so there is no '
+            'CV Dice.', '',
             '| Model | Best variant | CV Dice | Weights license | Tier |', '| --- | --- | --- | --- | --- |']
     for repo in ds['models']:
         m = by_repo[repo]
-        out.append(f'| [{repo}](https://huggingface.co/{repo}) | `{m["best_variant"]}` | {m["cv_dice"]:.4f} | '
+        out.append(f'| [{repo}](https://huggingface.co/{repo}) | `{m["best_variant"]}` | {cv_dice_text(m["cv_dice"])} | '
                    f'{m["weights_license"]} | {m["tier"]} |')
-    out += ['', CV_DICE_DEFINITION + " Per-label and per-case values are in each fold's `validation/summary.json` "
-            "in the model repos."]
+    if cross_validated:
+        out += ['', CV_DICE_DEFINITION + " Per-label and per-case values are in each fold's `validation/summary.json` "
+                "in the model repos."]
     if ds.get('results_note'):
         out += ['', f'**Note:** {ds["results_note"]}']
     if ds.get('acknowledgement'):
@@ -198,7 +204,8 @@ def register(repo_id: str, revision: Optional[str] = None, registry: str = DEFAU
     sha = api.model_info(repo_id, revision=revision).sha
     info = json.loads(_download_text(repo_id, 'model_info.json', sha, token=token))
     nnunet_dataset = info['dataset']  # the folder in the model repo
-    splits = json.loads(_download_text(repo_id, f'{nnunet_dataset}/splits_final.json', sha, token=token))
+    splits = json.loads(_download_text(repo_id, f'{nnunet_dataset}/splits_final.json', sha, token=token)) \
+        if info.get('cross_validation', True) else None  # packaged fold_all_only: no splits
     repo_meta = yaml.safe_load(_download_text(repo_id, 'dataset.yaml', sha, token=token))
     dataset = repo_meta.get('short_name')
     if not isinstance(dataset, str) or not SHORT_NAME_RE.fullmatch(dataset):
@@ -216,15 +223,22 @@ def register(repo_id: str, revision: Optional[str] = None, registry: str = DEFAU
         ops.append(CommitOperationAdd('README.md', REGISTRY_README.encode('utf-8')))
 
     ds_dir = f'datasets/{dataset}'
-    if f'{ds_dir}/splits_final.json' in existing:
-        canonical = json.loads(_download_text(registry, f'{ds_dir}/splits_final.json',
-                                              repo_type=REGISTRY_REPO_TYPE, token=token))
-        if _normalized_splits(canonical) != _normalized_splits(splits[:len(canonical)]):
-            raise RuntimeError(f'{dataset} is already on the hub, and {repo_id} was not trained on its cases and '
-                               f'splits ({ds_dir}/splits_final.json in {registry}). Train on exactly those, or, if '
-                               f'your data differs from it, give it its own short_name in dataset.yaml.')
+    if f'{ds_dir}/dataset.yaml' in existing:
         indexed = json.loads(_download_text(registry, 'index.json', repo_type=REGISTRY_REPO_TYPE, token=token)
                              )['datasets'].get(dataset) if 'index.json' in existing else None
+        if splits is None or f'{ds_dir}/splits_final.json' not in existing:
+            # a dataset without a cross-validation holds this one model only (registering it again is fine)
+            if splits is not None or [r for r in (indexed or {}).get('models', []) if r != repo_id]:
+                raise RuntimeError(f'{dataset} is already on the hub. A model without a cross-validation can only '
+                                   f'be registered as a dataset of its own, and no other model can join one: give '
+                                   f'it its own short_name in dataset.yaml.')
+        else:
+            canonical = json.loads(_download_text(registry, f'{ds_dir}/splits_final.json',
+                                                  repo_type=REGISTRY_REPO_TYPE, token=token))
+            if _normalized_splits(canonical) != _normalized_splits(splits[:len(canonical)]):
+                raise RuntimeError(f'{dataset} is already on the hub, and {repo_id} was not trained on its cases '
+                                   f'and splits ({ds_dir}/splits_final.json in {registry}). Train on exactly those, '
+                                   f'or, if your data differs from it, give it its own short_name in dataset.yaml.')
         if indexed:  # models of one dataset are ranked against each other: same inputs, same labels
             ours = {'channel_names': info['channel_names'], 'file_ending': info['file_ending'],
                     'label_values': label_values(info['labels'], info.get('regions_class_order'))}
@@ -241,7 +255,9 @@ def register(repo_id: str, revision: Optional[str] = None, registry: str = DEFAU
                                                          repo_type=REGISTRY_REPO_TYPE, token=token))
     else:
         dataset_meta = repo_meta
-        ops.append(CommitOperationAdd(f'{ds_dir}/splits_final.json', json.dumps(splits, indent=1).encode('utf-8')))
+        if splits is not None:
+            ops.append(CommitOperationAdd(f'{ds_dir}/splits_final.json',
+                                          json.dumps(splits, indent=1).encode('utf-8')))
         ops.append(CommitOperationAdd(f'{ds_dir}/dataset.yaml', _yaml_bytes(dataset_meta)))
 
     entry = {'schema_version': INDEX_SCHEMA_VERSION, 'repo_id': repo_id, 'revision': sha, 'dataset': dataset,

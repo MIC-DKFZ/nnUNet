@@ -444,3 +444,86 @@ def test_view3d(tmp_path):
     render_3d(str(tmp_path / 'img.nii.gz'), str(tmp_path / 'seg.nii.gz'), str(tmp_path / 'v3d_3.png'), opacity=0.65,
               smooth=False, frame=(800, 600))
     assert (tmp_path / 'v3d_2.png').is_file() and (tmp_path / 'v3d_3.png').is_file()
+
+
+# ---- models without a cross-validation (packaged fold_all_only) ----------------------------------------------------
+def test_cards_without_cross_validation():
+    from nnunetv2.hub.registry import render_dataset_card
+    from nnunetv2.hub.results import CV_DICE_DEFINITION, cv_dice_text
+    assert cv_dice_text(None) == 'n/a' and cv_dice_text(0.87654) == '0.8765'
+    v = 'nnUNetTrainer__nnUNetPlans__3d_fullres'
+    dataset_meta = {'short_name': 'release-x', 'description': 'a release model', 'license': 'CC-BY-NC-4.0',
+                    'source': {'name': 'X', 'url': 'https://x.org'}, 'labels': {'liver': 'liver'},
+                    'data_changes': 'none', 'results_note': 'There is no cross-validation.'}
+    info = {'dataset': 'Dataset999_X', 'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz',
+            'labels': {'background': 0, 'liver': 1}, 'regions_class_order': None, 'num_training_cases': 1683,
+            'cross_validation': False, 'default_variant': v,
+            'variants': {v: {'trainer': 'nnUNetTrainer', 'inference_trainer': None, 'plans': 'nnUNetPlans',
+                             'cv_dice': None, 'cv_dice_per_label': None, 'has_fold_all': True,
+                             'mirroring_axes': None}}}
+    card = md.render_readme(dataset_meta, {'weights_license': 'CC-BY-NC-4.0'}, info)
+    assert '## Cross-validation results' not in card and CV_DICE_DEFINITION not in card
+    assert 'not cross-validated' in card and 'all 1683 training cases' in card and 'no cross-validation' in card
+    assert f'runs `{v}` with fold_all.' in card  # no test-time mirroring
+    ds = {'short_name': 'release-x', 'description': 'd', 'source': {'name': 'X', 'url': 'https://x.org'},
+          'license': 'CC-BY-NC-4.0', 'license_per_source': {}, 'data_changes': 'none', 'obligations': [],
+          'citation': [], 'labels': {'liver': 'liver'}, 'label_values': {'liver': 1}, 'models': ['MIC-DKFZ/x']}
+    model = {'repo_id': 'MIC-DKFZ/x', 'revision': 'r' * 40, 'best_variant': v, 'cv_dice': None,
+             'cross_validation': False, 'weights_license': 'CC-BY-NC-4.0', 'tier': 'official'}
+    dcard = render_dataset_card(ds, [model])
+    assert '| n/a |' in dcard and 'Not cross-validated' in dcard and CV_DICE_DEFINITION not in dcard
+    # cross-validated models render as before
+    model.update(cv_dice=0.9, cross_validation=True)
+    dcard = render_dataset_card(ds, [model])
+    assert '| 0.9000 |' in dcard and CV_DICE_DEFINITION in dcard
+
+
+def test_register_without_cross_validation(monkeypatch):
+    import json
+    from nnunetv2.hub import registry as reg
+    files = {('me/x', 'model_info.json'): json.dumps({'dataset': 'Dataset999_X', 'cross_validation': False,
+                                                      'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz',
+                                                      'labels': {'background': 0, 'a': 1}}),
+             ('me/x', 'dataset.yaml'): 'short_name: release-x\n'}
+    registry_files = set()
+    commits = []
+
+    class Api:
+        def model_info(self, repo, revision=None):
+            return type('I', (), {'sha': 's' * 40})()
+
+        def repo_info(self, *a, **k):
+            pass
+
+        def list_repo_files(self, *a, **k):
+            return sorted(registry_files)
+
+        def create_commit(self, repo, ops, **k):
+            commits.append([o.path_in_repo for o in ops])
+            return type('C', (), {'commit_url': 'url', 'pr_url': 'pr'})()
+
+    def download(repo, filename, revision=None, repo_type='model', token=None):
+        if (repo, filename) in files:
+            return files[(repo, filename)]
+        if filename == 'index.json':
+            return json.dumps({'datasets': {'release-x': {
+                'models': index_models, 'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz',
+                'label_values': reg.label_values({'background': 0, 'a': 1}, None)}}})
+        if filename.endswith('dataset.yaml'):
+            return 'short_name: release-x\n'
+        raise FileNotFoundError(filename)
+
+    monkeypatch.setattr(reg, '_api', lambda token=None: Api())
+    monkeypatch.setattr(reg, '_download_text', download)
+    monkeypatch.setattr(reg, '_index_operations', lambda *a, **k: [])
+    index_models = []
+    reg.register('me/x', registry='reg', create_pr=False)  # new dataset: dataset.yaml, no splits
+    assert 'datasets/release-x/dataset.yaml' in commits[-1]
+    assert not any(p.endswith('splits_final.json') for p in commits[-1])
+    registry_files |= {'README.md', 'index.json', 'datasets/release-x/dataset.yaml', 'models/me__x.yaml'}
+    index_models = ['me/x']
+    reg.register('me/x', registry='reg', create_pr=False)  # the same model again (re-release): fine
+    files[('me/y', 'model_info.json')] = files[('me/x', 'model_info.json')]
+    files[('me/y', 'dataset.yaml')] = files[('me/x', 'dataset.yaml')]
+    with pytest.raises(RuntimeError, match='dataset of its own'):
+        reg.register('me/y', registry='reg', create_pr=False)  # another model cannot join it

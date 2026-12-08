@@ -3,13 +3,15 @@ import argparse
 import sys
 
 from nnunetv2.hub.registry import DEFAULT_REGISTRY
+from nnunetv2.hub.results import cv_dice_text
 
 
 def _package(args):
     import torch
     from nnunetv2.hub.package import package
     device = torch.device(args.device) if args.device else None
-    info = package(args.d, args.o, variants=args.variants, keep_fp32=args.keep_fp32, device=device)
+    info = package(args.d, args.o, variants=args.variants, keep_fp32=args.keep_fp32, device=device,
+                   fold_all_only=args.fold_all_only)
     if info is None:
         raise SystemExit(1)
 
@@ -47,7 +49,7 @@ def _search(args):
                   channel=args.channel, license=args.license, commercial=args.commercial, modality=args.modality)
     lines = [f'{r["short_name"] or r["dataset"]}  ({r["model"]}, {r["tier"]})  {r["modality"]}, inputs: '
              f'{", ".join(r["channels"])}  '
-             f'CV Dice {r["cv_dice"]:.4f}  rank {r["rank_in_dataset"]}  {r["weights_license"]}  '
+             f'CV Dice {cv_dice_text(r["cv_dice"])}  rank {r["rank_in_dataset"]}  {r["weights_license"]}  '
              f'labels: {", ".join(r["labels"])}'
              + ('  [needs external trainer]' if r['needs_external_trainer'] else '') for r in rows]
     _print([{k: v for k, v in r.items() if k != 'description'} for r in rows], args.json,
@@ -80,12 +82,16 @@ def _info(args):
         ext = record.get('external_trainer') or {}
         text.append('  needs an external trainer (not part of nnU-Net, you set it up yourself): ' +
                     (f'{ext["url"]} at commit {ext["commit"]}; {ext["instructions"]}' if ext else 'see the model card'))
+    cross_validated = record.get('cross_validation', True)
     text.append(f'  runs {variant} with folds {",".join(folds)}' +
-                (' (fold all: one network trained on all training cases; the CV Dice comes from the 5 '
-                 'cross-validation folds)' if folds == ['all'] else ''))
+                ('' if folds != ['all'] else
+                 ' (fold all: one network trained on all training cases; the CV Dice comes from the 5 '
+                 'cross-validation folds)' if cross_validated else
+                 ' (fold all: one network trained on all training cases; this model has no cross-validation and no '
+                 'CV Dice)'))
     for v, d in sorted(record['variants'].items(), key=lambda x: -(x[1]['cv_dice'] or 0)):
         half = d.get('weights_half_precision')
-        text.append(f'    {v}: CV Dice {d["cv_dice"]:.4f}, {d["num_parameters"] / 1e6:.0f} M parameters, '
+        text.append(f'    {v}: CV Dice {cv_dice_text(d["cv_dice"])}, {d["num_parameters"] / 1e6:.0f} M parameters, '
                     f'patch {d["patch_size"]}, spacing {d["spacing"]}, '
                     f'mirroring {"yes" if d["mirroring_axes"] else "no"}, '
                     f'fold_all {"yes" if d["has_fold_all"] else "no"}' +
@@ -231,6 +237,10 @@ def main():
                    help='store all weights in fp32. By default the weights of conv and linear layers are stored in '
                         'fp16 when that gives bitwise identical GPU predictions, which halves the files')
     p.add_argument('--device', default=None, help='device for the fp16 check (default: cuda if available)')
+    p.add_argument('--fold-all-only', action='store_true',
+                   help='for models without a cross-validation (e.g. a release model trained on all cases): package '
+                        'only fold_all of each variant, without splits and validation results. The cards say that '
+                        'there is no CV Dice, and the model can only be registered as a dataset of its own')
     p.set_defaults(func=_package)
 
     u = sub.add_parser('upload', help='Upload a packaged folder to a Hugging Face model repo')
