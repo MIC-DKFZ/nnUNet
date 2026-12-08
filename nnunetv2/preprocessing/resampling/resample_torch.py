@@ -12,6 +12,8 @@ from torch.nn import functional as F
 from nnunetv2.configuration import ANISO_THRESHOLD
 from nnunetv2.imageio.simpleitk_reader_writer import SimpleITKIO
 from nnunetv2.preprocessing.resampling.default_resampling import determine_do_sep_z_and_axis
+from nnunetv2.preprocessing.resampling.seg_corner_resampling import resample_seg_corners, \
+    supported as seg_corner_resampling_supported
 
 
 # Why the seg paths below look the way they do: where scipy beats this implementation on anisotropic
@@ -96,7 +98,8 @@ def _label_boxes(labels: torch.Tensor):
 
 
 def _resample_seg_running_argmax(data: torch.Tensor, new_shape, torch_mode: str, seg_tiebreak: str,
-                                 unique_values: torch.Tensor, result_dtype, device) -> torch.Tensor:
+                                 unique_values: torch.Tensor, result_dtype, device,
+                                 restrict_channels: bool = True) -> torch.Tensor:
     """
     Running argmax over the per-label interpolated indicators: memory efficient because only one score
     volume is ever held, rather than the (n_labels, c, *new_shape) buffer the other branch builds.
@@ -156,11 +159,14 @@ def _resample_seg_running_argmax(data: torch.Tensor, new_shape, torch_mode: str,
 
     for u in unique_values:
         torch.eq(data[None], u, out=indicator)
-        if c > 1:
+        if c > 1 and restrict_channels:
             # Dim 0 is the channel dim and is never interpolated, so a label absent from a channel
             # scores exactly zero there: it cannot win that channel's argmax and cannot tie either
             # (the tie test below requires > 0). Restricting it to the channel range it occupies is
-            # therefore exact, not an approximation, and these are views, so nothing is copied.
+            # therefore exact up to float32 rounding (torch's CPU bilinear kernel can compute a channel
+            # differently depending on the batch of channels it is in), and these are views, so nothing
+            # is copied. restrict_channels=False interpolates over all channels, which is what the corner
+            # path (seg_corner_resampling.py) matches exactly.
             # This is what makes the separate-z path cheap: there the z slices ARE the channel dim,
             # and a label typically lives on a fraction of them.
             present = indicator.any(dim=tuple(range(2, indicator.ndim)))[0].nonzero()
@@ -317,6 +323,12 @@ def resample_torch_simple(
                             use_nn = own == undecided.max(0).values
                             pick[use_nn] = nn[use_nn].to(result_dtype)
                         result[~done_mask] = pick
+                elif torch_mode in ('bilinear', 'trilinear') and \
+                        seg_corner_resampling_supported(data, unique_values, new_shape):
+                    # same output as the running argmax, at a cost that hardly grows with the number of labels
+                    # (see seg_corner_resampling.py)
+                    result = resample_seg_corners(data, new_shape, torch_mode, seg_tiebreak, unique_values,
+                                                  result_dtype, SEG_SCALE_FACTOR)
                 else:
                     result = _resample_seg_running_argmax(data, new_shape, torch_mode, seg_tiebreak,
                                                           unique_values, result_dtype, device)
