@@ -19,6 +19,11 @@ Start here:
 3. [Plan and preprocess](how-to/plan-and-preprocess.md)
 4. [Train models](how-to/train-models.md)
 
+### Users who want a pretrained model
+
+1. [Use pretrained models from the model hub](how-to/use-the-model-hub.md)
+2. [Publish models on the model hub](how-to/publish-models-on-the-model-hub.md)
+
 ### Users coming from nnU-Net v1
 
 1. [TLDR migration guide from v1](tldr_migration_guide_from_v1.md)

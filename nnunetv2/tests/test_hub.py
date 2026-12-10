@@ -1,0 +1,552 @@
+import math
+import os
+import tempfile
+
+import pytest
+import torch
+import yaml
+from torch import nn
+
+from nnunetv2.hub import metadata as md
+from nnunetv2.hub.results import pool_summaries, ranking_dice, strip_paths
+from nnunetv2.hub.weights import half_precision_keys, outputs_identical, same_outputs, to_half_precision
+from nnunetv2.utilities.checkpoints import load_network_weights, save_checkpoint_file
+
+
+class _Block(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv3d(2, 4, 3)
+        self.norm = nn.InstanceNorm3d(4, affine=True)
+        self.all_modules = nn.Sequential(self.conv, self.norm)  # alias, like dynamic_network_architectures
+
+
+class _Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.block = _Block()
+        self.proj = nn.Linear(4, 8)
+        self.pos_embed = nn.Parameter(torch.randn(1, 5, 8))  # 3D, but must stay fp32 (used outside autocast)
+
+
+def test_half_precision_keys_by_layer_type():
+    net = _Net()
+    keys = half_precision_keys(net, net.state_dict())
+    assert keys == {'block.conv.weight', 'block.all_modules.0.weight', 'proj.weight'}
+    assert 'pos_embed' not in keys  # chosen by layer type, not by shape
+
+
+def test_to_half_precision_keeps_aliases_and_halves_file():
+    net = _Net()
+    sd = net.state_dict()
+    keys = half_precision_keys(net, sd)
+    half = to_half_precision(sd, keys)
+    assert half['block.conv.weight'] is half['block.all_modules.0.weight']
+    assert half['block.conv.weight'].dtype == torch.float16 and half['block.conv.bias'].dtype == torch.float32
+    assert torch.equal(half['block.conv.weight'], sd['block.conv.weight'].half())
+    with tempfile.TemporaryDirectory() as d:
+        f32, f16 = os.path.join(d, 'a.safetensors'), os.path.join(d, 'b.safetensors')
+        save_checkpoint_file({'network_weights': sd}, f32)
+        save_checkpoint_file({'network_weights': half}, f16)
+        loaded = load_network_weights(f16)
+        assert loaded['block.conv.weight'].dtype == torch.float16
+        net.load_state_dict(loaded)  # fp16 tensors load into the fp32 parameters
+        # the conv weight is stored once despite its two names: the fp16 file is smaller by its half size
+        conv_bytes = sd['block.conv.weight'].numel() * 2
+        lin_bytes = sd['proj.weight'].numel() * 2
+        assert os.path.getsize(f32) - os.path.getsize(f16) >= conv_bytes + lin_bytes - 64
+
+
+def test_outputs_identical_needs_cuda():
+    net = nn.Conv3d(1, 1, 3)
+    ok, reason = outputs_identical(net, net.state_dict(), net.state_dict(), (1, 1, 8, 8, 8), torch.device('cpu'))
+    assert ok is None and 'GPU' in reason
+
+
+def _case(name, dice_1, dice_2):
+    m = lambda d: {'Dice': d, 'IoU': d, 'n_ref': 0 if (d is None or (isinstance(d, float) and math.isnan(d))) else 1}
+    return {'prediction_file': f'/abs/path/{name}.nii.gz', 'reference_file': f'/other/{name}.nii.gz',
+            'metrics': {'1': m(dice_1), '2': m(dice_2)}}
+
+
+def test_pool_summaries_and_ranking():
+    s1 = {'metric_per_case': [_case('a', 0.8, float('nan')), _case('b', 0.6, float('nan'))]}
+    s2 = {'metric_per_case': [_case('c', 1.0, float('nan'))]}
+    pooled = pool_summaries([s1, s2])
+    assert pooled['mean']['1']['Dice'] == pytest.approx(0.8)
+    assert math.isnan(pooled['mean']['2']['Dice'])  # label 2 never occurs
+    assert math.isnan(pooled['foreground_mean']['Dice'])  # nnU-Net's mean is NaN then ...
+    assert ranking_dice(pooled) == pytest.approx(0.8)  # ... the ranking metric skips the label
+    stripped = strip_paths(pooled)
+    assert stripped['metric_per_case'][0]['prediction_file'] == 'a.nii.gz'
+    # a label in no reference case is skipped even when a model predicts it somewhere (its Dice there is 0)
+    s3 = {'metric_per_case': [_case('d', 0.6, float('nan')), _case('e', 0.8, 0.0)]}
+    s3['metric_per_case'][1]['metrics']['2']['n_ref'] = 0
+    pooled = pool_summaries([s3])
+    assert pooled['mean']['2']['Dice'] == 0 and ranking_dice(pooled) == pytest.approx(0.7)
+
+
+class _Head(nn.Module):
+    def __init__(self, relu=False):
+        super().__init__()
+        self.proj, self.relu = nn.Linear(4, 8), relu
+
+    def forward(self, x):
+        return torch.relu(self.proj(x)) if self.relu else self.proj(x)
+
+
+def test_same_outputs():
+    cpu = torch.device('cpu')
+    weights = {k: v.clone() for k, v in _Head().state_dict().items()}
+    assert same_outputs(_Head(), _Head(), weights, (2, 4), cpu) == (True, 'identical outputs')
+    assert not same_outputs(_Head(), _Head(relu=True), weights, (2, 4), cpu)[0]  # same weights, other network
+    same, reason = same_outputs(_Head(), nn.Sequential(nn.Linear(4, 8)), weights, (2, 4), cpu)
+    assert not same and 'state_dict' in reason  # the weights do not even load strictly
+
+
+@pytest.mark.parametrize('data_license, per_source, expected', [
+    ('CC-BY-SA-4.0', False, 'CC-BY-SA-4.0'),
+    ('CC-BY-NC-ND-4.0', False, 'CC-BY-NC-4.0'),  # ND restricts the data, not models
+    ('cc-by-nc-sa-4.0', False, 'CC-BY-NC-SA-4.0'),
+    ('CC-BY-3.0', False, 'CC-BY-3.0'),
+    ('CC-BY-SA-4.0', True, None),  # several sources: decided by hand
+    ('PROMISE12 data terms', False, None),
+])
+def test_weights_license_default(data_license, per_source, expected):
+    assert md.weights_license_default(data_license, per_source) == expected
+
+
+def test_templates_and_validation():
+    dataset_json = {'labels': {'background': 0, 'PZ': 1, 'transition_zone': 2, 'ignore': 3},
+                    'license': 'CC-BY-SA-4.0', 'description': 'prostate MRI', 'reference': ['https://x.org'],
+                    'name': 'Prostate', 'file_ending': '.nii.gz'}
+    meta = yaml.safe_load(md.dataset_template('Dataset005_Prostate', dataset_json, None))
+    assert meta['labels'] == {'PZ': 'TODO', 'transition_zone': 'transition zone'}  # ignore label left out
+    problems = md.validate_dataset_meta(meta, 'Dataset005_Prostate', dataset_json)
+    assert any('labels.PZ' in p for p in problems) and any('data_changes' in p for p in problems)
+    meta['labels']['PZ'] = 'peripheral zone'
+    meta['data_changes'] = 'none'
+    assert md.validate_dataset_meta(meta, 'Dataset005_Prostate', dataset_json) == []
+
+    hub = yaml.safe_load(md.hub_template('Dataset005_Prostate', 'CC-BY-SA-4.0', False, ['tr__nnUNetPlans__3d_fullres']))
+    assert hub['weights_license'] == 'CC-BY-SA-4.0'
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres']) == []
+    hub['recommended_variant'] = 'nope'
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres'])
+    hub['recommended_variant'] = None
+    hub['inference_trainer'] = {'tr': 'nnUNetTrainer'}
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres']) == []
+    hub['inference_trainer'] = {'other': 'nnUNetTrainer'}  # no variant was trained with it
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres'])
+    hub['inference_trainer'] = ['nnUNetTrainer']
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', ['tr__nnUNetPlans__3d_fullres'])
+    # custom plans need a note: the template asks for it, validation insists
+    custom = ['tr__nnUNetPlans__3d_fullres', 'tr__myPlans__3d_fullres']
+    hub = yaml.safe_load(md.hub_template('Dataset005_Prostate', 'CC-BY-SA-4.0', False, custom))
+    assert hub['variant_notes'] == {'tr__myPlans__3d_fullres': 'TODO'}
+    hub['variant_notes'] = {}
+    assert any('variant_notes needs a note for tr__myPlans__3d_fullres' in p
+               for p in md.validate_hub_meta(hub, 'Dataset005_Prostate', custom))
+    hub['variant_notes'] = {'tr__myPlans__3d_fullres': 'ResEnc L with a larger patch'}
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', custom) == []
+    hub['variant_notes']['nope__x__3d_fullres'] = 'x'
+    assert md.validate_hub_meta(hub, 'Dataset005_Prostate', custom)
+
+
+# ---- client: names, variants, inputs -------------------------------------------------------------------------------
+from nnunetv2.hub import client
+from nnunetv2.hub.client import HubError, check_network_classes, check_trainer, match_variant, plan_cases, resolve
+
+
+def _index():
+    def model(repo, ds, nnunet_ds, dice,
+              variants=('tr__nnUNetPlans__3d_fullres', 'tr__nnUNetResEncUNetLPlans__3d_fullres')):
+        return {'repo_id': repo, 'revision': 'r' * 40, 'dataset': ds, 'nnunet_dataset': nnunet_ds, 'cv_dice': dice,
+                'tier': 'official' if repo.startswith('MIC-DKFZ/') else 'community', 'best_variant': variants[0],
+                'default_variant': variants[-1], 'variants': {v: {'trainer': 'tr'} for v in variants},
+                'needs_external_trainer': False, 'nnunet_version': '2.9'}
+    # datasets are keyed by short name; the nnU-Net dataset names are the uploaders' own
+    models = [model('MIC-DKFZ/a', 'msd-hippocampus', 'Dataset004_Hippocampus', 0.88),
+              model('MIC-DKFZ/b', 'liver', 'Dataset500_Liver', 0.9),
+              model('MIC-DKFZ/e', 'kidney', 'Dataset500_Kidney', 0.8),
+              model('someone/c', 'spleen-x', 'Dataset777_Spleen', 0.95),
+              model('someone/d', 'msd-hippocampus', 'Dataset123_MyHippocampus', 0.89)]
+    datasets = {'msd-hippocampus': {'short_name': 'msd-hippocampus', 'models': ['someone/d', 'MIC-DKFZ/a']},
+                'liver': {'short_name': 'liver', 'models': ['MIC-DKFZ/b']},
+                'kidney': {'short_name': 'kidney', 'models': ['MIC-DKFZ/e']},
+                'spleen-x': {'short_name': 'spleen-x', 'models': ['someone/c']}}
+    for d in datasets.values():
+        d['source'] = {'name': d['short_name'].upper()}
+    return {'models': models, 'datasets': datasets}
+
+
+def test_resolve_names():
+    index = _index()
+    assert resolve(index, 'msd-hippocampus')[0]['repo_id'] == 'someone/d'  # best model of the dataset
+    # official models also answer to the nnU-Net name and number they were trained as
+    assert resolve(index, 'Dataset004_Hippocampus')[0]['repo_id'] == 'someone/d'
+    assert resolve(index, '4')[0]['repo_id'] == 'someone/d'
+    assert resolve(index, 'dataset004')[0]['repo_id'] == 'someone/d'
+    record, variant = resolve(index, 'MIC-DKFZ/a')  # a repo runs its recommended (default) variant
+    assert record['repo_id'] == 'MIC-DKFZ/a' and variant == 'tr__nnUNetResEncUNetLPlans__3d_fullres'
+    assert resolve(index, 'msd-hippocampus')[1] == 'tr__nnUNetPlans__3d_fullres'  # a dataset: best variant
+    with pytest.raises(HubError, match='ambiguous') as e:
+        resolve(index, '500')  # two official datasets share the number: list them
+    assert 'liver' in str(e.value) and 'kidney' in str(e.value)
+    assert 'Dataset500_Liver' in str(e.value)  # with the nnU-Net dataset names
+    for name in ('777', 'Dataset123_MyHippocampus', 'pancreas'):  # community names and numbers are not looked up
+        with pytest.raises(HubError, match='No dataset or model'):
+            resolve(index, name)
+
+
+def test_resolve_revision(monkeypatch):
+    # an earlier commit: its own variants and defaults, not today's
+    old = {'dataset': 'Dataset004_Hippocampus', 'best_variant': 'old__p__3d_fullres',
+           'default_variant': 'old__p__3d_fullres', 'nnunet_version': '2.8',
+           'variants': {'old__p__3d_fullres': {'trainer': 'old', 'has_fold_all': False}}}
+    monkeypatch.setattr(client, '_model_info', lambda repo, rev: old)
+    record, variant = resolve(_index(), 'MIC-DKFZ/a', revision='0123abcd')
+    assert record['revision'] == '0123abcd' and variant == 'old__p__3d_fullres'
+    assert not record['variants'][variant]['has_fold_all']
+    assert resolve(_index(), 'MIC-DKFZ/a', revision='r' * 40)[1] == 'tr__nnUNetResEncUNetLPlans__3d_fullres'
+
+
+def test_check_trainer(monkeypatch):
+    index = _index()
+    monkeypatch.setattr(client, 'trainer_available', lambda t: t == 'tr')
+    check_trainer(index, index['models'][0], 'tr__nnUNetPlans__3d_fullres')  # available: nothing happens
+    record = dict(index['models'][0], variants={'x__p__c': {'trainer': 'nnUNetTrainerNew'}})
+    with pytest.raises(HubError, match='packaged with nnU-Net 2.9'):
+        check_trainer(index, record, 'x__p__c')
+    # an inference_trainer is what builds the network
+    check_trainer(index, dict(record, variants={'x__p__c': {'trainer': 'Mine', 'inference_trainer': 'tr'}}), 'x__p__c')
+    external = dict(index['models'][4], needs_external_trainer=True, variants={'x__p__c': {'trainer': 'Theirs'}},
+                    external_trainer={'url': 'https://x.org/repo', 'commit': 'abc', 'instructions': 'pip install .'})
+    index['models'][4] = external
+    with pytest.raises(HubError) as e:
+        check_trainer(index, external, 'x__p__c')
+    assert 'https://x.org/repo' in str(e.value) and 'pip install .' in str(e.value)
+    assert 'runs without it: MIC-DKFZ/a' in str(e.value)  # the next model of the dataset
+
+
+def test_check_network_classes():
+    arch = {'network_class_name': 'dynamic_network_architectures.architectures.unet.PlainConvUNet',
+            'arch_kwargs': {'conv_op': 'torch.nn.modules.conv.Conv3d', 'norm_op': 'torch.nn.InstanceNorm3d',
+                            'dropout_op': None, 'nonlin': 'torch.nn.LeakyReLU'},
+            '_kw_requires_import': ['conv_op', 'norm_op', 'dropout_op', 'nonlin']}
+    plans = lambda **change: {'configurations': {'3d_fullres': {'architecture': dict(arch, **change)},
+                                                 'old_format': {'UNet_class_name': 'PlainConvUNet'}}}
+    check_network_classes(plans())
+    for bad in [dict(network_class_name='os.system'),
+                dict(network_class_name='torch.nn.modules.conv.Conv3d'),  # not a network architecture
+                dict(arch_kwargs=dict(arch['arch_kwargs'], nonlin='torch.nn.modules.module.os.system')),
+                dict(arch_kwargs=dict(arch['arch_kwargs'], nonlin='torch.nn.functional.relu')),  # not a class
+                dict(arch_kwargs=dict(arch['arch_kwargs'], conv_op=['torch.nn.Conv3d', 'subprocess.Popen'])),
+                dict(arch_kwargs=dict(arch['arch_kwargs'], norm_op='torch.nn.DoesNotExist'))]:
+        with pytest.raises(HubError, match='may not import'):
+            check_network_classes(plans(**bad))
+
+
+def test_match_variant():
+    record = _index()['models'][0]
+    assert match_variant(record, 'resencunetl') == 'tr__nnUNetResEncUNetLPlans__3d_fullres'
+    with pytest.raises(HubError, match='several'):
+        match_variant(record, 'nnUNet')
+    with pytest.raises(HubError, match='no variant'):
+        match_variant(record, 'Primus')
+
+
+def test_plan_cases(tmp_path):
+    for n in ('a.nii.gz', 'b_0000.nii.gz', 'notes.txt'):
+        (tmp_path / n).write_text('x')
+    # single channel, folder: _0000 optional, other files ignored
+    cases, outs, single = plan_cases([str(tmp_path)], str(tmp_path / 'out'), 1, '.nii.gz')
+    assert [os.path.basename(c[0]) for c in cases] == ['a.nii.gz', 'b_0000.nii.gz']
+    assert [os.path.basename(o) for o in outs] == ['a', 'b'] and single is None
+    # single file in, single file out
+    cases, outs, single = plan_cases([str(tmp_path / 'a.nii.gz')], 'seg.nii.gz', 1, '.nii.gz')
+    assert outs == ['seg'] and single == 'seg.nii.gz'
+    # two cases cannot go to one file
+    with pytest.raises(HubError, match='single file'):
+        plan_cases([str(tmp_path / 'a.nii.gz'), str(tmp_path / 'b_0000.nii.gz')], 'seg.nii.gz', 1, '.nii.gz')
+    # multi channel: files in channel order form one case
+    cases, outs, _ = plan_cases([str(tmp_path / 'a.nii.gz'), str(tmp_path / 'b_0000.nii.gz')], 'o', 2, '.nii.gz')
+    assert len(cases) == 1 and len(cases[0]) == 2
+    with pytest.raises(HubError, match='nnU-Net'):  # folders need nnU-Net naming for several channels
+        plan_cases([str(tmp_path)], 'o', 2, '.nii.gz')
+    with pytest.raises(HubError, match='reads .nii.gz'):
+        plan_cases([str(tmp_path / 'notes.txt')], 'o', 1, '.nii.gz')
+
+
+def test_output_layer_stays_fp32():
+    from dynamic_network_architectures.architectures.unet import PlainConvUNet
+    net = PlainConvUNet(1, 3, (8, 16, 32), nn.Conv3d, 3, (1, 2, 2), (1, 1, 1), 2, (1, 1), True,
+                        nn.InstanceNorm3d, {'affine': True}, None, None, nn.LeakyReLU, deep_supervision=False)
+    keys = half_precision_keys(net, net.state_dict())
+    assert 'decoder.seg_layers.1.weight' not in keys  # the output layer used at inference
+    assert 'decoder.seg_layers.0.weight' in keys  # deep supervision head, unused at inference
+    assert any('encoder' in k for k in keys)
+
+
+# ---- model card ----------------------------------------------------------------------------------------------------
+def test_label_values():
+    assert md.label_values({'background': 0, 'b': 2, 'a': 1, 'ignore': 3}) == {'b': 2, 'a': 1}
+    # region-based: the i-th region is written as regions_class_order[i]
+    regions = {'background': 0, 'cavity': 1, 'myocardium': [2, 3, 4], 'infarction': 3, 'no reflow': 4}
+    assert md.label_values(regions, [1, 2, 3, 4]) == {'cavity': 1, 'myocardium': 2, 'infarction': 3, 'no reflow': 4}
+    rows = md.label_table({'a': 'apple', 'b': 'banana'}, {'b': 2, 'a': 1})
+    assert rows[2:] == ['| 0 | background | background |', '| 1 | apple | a |', '| 2 | banana | b |']
+
+
+def test_usage_example():
+    assert md.example_inputs({'0': 'CT'}, '.nii.gz') == ['image.nii.gz']
+    assert md.example_inputs({'0': 'T2', '1': 'ADC'}, '.nii.gz') == ['t2.nii.gz', 'adc.nii.gz']
+    lines = md.usage_lines('prostate', {'0': 'T2', '1': 'ADC'}, '.nii.gz')
+    assert 'nnUNetv2_hub predict prostate -i t2.nii.gz adc.nii.gz -o seg.nii.gz' in lines
+    assert "seg = model.predict(['t2.nii.gz', 'adc.nii.gz'])  # numpy array with the label values below" in lines
+
+
+@pytest.mark.parametrize('license, per_source, allowed', [
+    ('CC-BY-SA-4.0', {}, True), ('CC BY-NC 4.0', {}, True), ('CC0-1.0', {}, True),
+    ('CC-BY-NC-ND-4.0', {}, False), ('unknown', {}, False),
+    ('AortaSeg24 Data Usage Agreement (non-commercial research only)', {}, False),
+    ('mixed', {'a': 'CC-BY-4.0', 'b': 'CC-BY-NC-ND-4.0'}, False), ('mixed', {'a': 'CC-BY-4.0', 'b': 'CC-BY-3.0'}, True),
+])
+def test_preview_allowed(license, per_source, allowed):
+    assert md.preview_allowed({'license': license, 'license_per_source': per_source})[0] is allowed
+
+
+def test_public_dataset_json():
+    training = {'channel_names': {'0': 'CT'}, 'labels': {'background': 0, 'liver': 1}, 'numTraining': 3,
+                'file_ending': '.nii.gz', 'note': 'internal remark', 'checked_by': ['someone'],
+                'converted_by': ['someone'], 'licence': 'old key', 'description': 'raw description'}
+    meta = {'dataset': 'Dataset999_Test', 'description': 'reviewed description', 'license': 'CC-BY-4.0',
+            'license_per_source': {}, 'source': {'url': 'https://example.org'}, 'citation': ['A (2020)']}
+    out = md.public_dataset_json(training, meta)
+    assert md.public_dataset_json_problems(out) == []
+    assert out['description'] == 'reviewed description' and out['reference'] == ['https://example.org']
+    for k in ('channel_names', 'labels', 'numTraining', 'file_ending'):
+        assert out[k] == training[k]
+    assert not {'note', 'checked_by', 'converted_by', 'licence'} & set(out)
+    assert md.public_dataset_json_problems(training) == ['checked_by', 'converted_by', 'licence', 'note']
+
+
+def test_preview_override():
+    meta = {'license': 'unknown', 'license_per_source': {}}
+    assert not md.preview_allowed(meta)[0]
+    assert md.preview_allowed({**meta, 'preview': 'allowed', 'preview_note': 'decided by the maintainers'})[0]
+    assert not md.preview_allowed({'license': 'CC-BY-4.0', 'preview': 'not allowed'})[0]
+
+
+def test_skill(tmp_path, monkeypatch):
+    import argparse
+    from nnunetv2.hub import cli
+    text = open(cli.skill_file()).read()
+    front = yaml.safe_load(text.split('---')[1])
+    assert front['name'] == cli.SKILL_NAME and len(front['description']) > 100
+    cli._skill(argparse.Namespace(install=None, dir=str(tmp_path / 'custom')))
+    assert open(tmp_path / 'custom' / cli.SKILL_NAME / 'SKILL.md').read() == text
+    monkeypatch.setenv('HOME', str(tmp_path))
+    cli._skill(argparse.Namespace(install=['codex', 'gemini'], dir=None))
+    for folder in ('.agents/skills', '.gemini/skills'):
+        assert (tmp_path / folder / cli.SKILL_NAME / 'SKILL.md').is_file()
+    cli._skill(argparse.Namespace(install=['all'], dir=None))
+    assert (tmp_path / '.claude/skills' / cli.SKILL_NAME / 'SKILL.md').is_file()
+    with pytest.raises(SystemExit):
+        cli._skill(argparse.Namespace(install=['notanagent'], dir=None))
+
+
+def test_search_modality_and_words():
+    from nnunetv2.hub.client import modality, search
+    assert modality(['CT']) == 'CT' and modality(['CTA']) == 'CT'
+    assert modality(['T1', 't1gd', 'FLAIR']) == 'MRI' and modality(['T2', 'ADC', 'PD-W']) == 'MRI'
+    assert modality(['CT', 'PET']) == 'CT+PET' and modality(['noNorm']) == 'other'
+
+    def model(repo, ds):
+        return {'repo_id': repo, 'dataset': ds, 'tier': 'official', 'cv_dice': 0.9, 'best_variant': 'v',
+                'weights_license': 'CC-BY-4.0', 'needs_external_trainer': False}
+
+    def dataset(short, labels, channels, description, repo):
+        return {'short_name': short, 'labels': labels, 'channel_names': channels, 'description': description,
+                'license': 'CC0-1.0', 'models': [repo]}
+
+    index = {'models': [model('m1', 'D1'), model('m2', 'D2')],
+             'datasets': {'D1': dataset('liver-ct', {'liver': 'liver'}, {'0': 'CT'}, 'contrast-enhanced scans', 'm1'),
+                          'D2': dataset('prostate-mri', {'tumor': 'tumor'}, {'0': 'T2', '1': 'ADC'},
+                                        'structure of the prostate', 'm2')}}
+    assert [r['model'] for r in search(index, text='ct')] == ['m1']  # not "contrast" or "structure"
+    assert [r['model'] for r in search(index, modality='MRI')] == ['m2']
+    assert [r['model'] for r in search(index, text='prostate', modality='CT')] == []
+
+
+@pytest.mark.parametrize('direction', [(1, 0, 0, 0, 1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1),
+                                       (0, 0, 1, 1, 0, 0, 0, 1, 0)])
+def test_view_coordinates(tmp_path, direction):
+    """Label boxes and the --at point come back in voxel indices (i, j, k) of the file, whatever its orientation."""
+    import numpy as np
+    import SimpleITK as sitk
+    from nnunetv2.hub.view import render_views
+    arr = np.zeros((20, 30, 40), np.int16)  # (k, j, i)
+    arr[5:9, 10:20, 3:7] = 1                # i 3-6, j 10-19, k 5-8
+    arr[12:14, 2:4, 30:35] = 2              # i 30-34, j 2-3, k 12-13
+    for name, a in (('img', arr * 100), ('seg', arr)):
+        im = sitk.GetImageFromArray(a)
+        im.SetSpacing((0.8, 0.9, 2.5))
+        im.SetDirection(direction)
+        sitk.WriteImage(im, str(tmp_path / f'{name}.nii.gz'))
+    summary = render_views(str(tmp_path / 'img.nii.gz'), str(tmp_path / 'seg.nii.gz'), str(tmp_path / 'v.png'))
+    assert (tmp_path / 'v.png').is_file()
+    boxes = {s['value']: s['bbox_ijk'] for s in summary['labels']}
+    assert boxes[1] == [[3, 6], [10, 19], [5, 8]] and boxes[2] == [[30, 34], [2, 3], [12, 13]]
+    assert abs(summary['labels'][0]['volume_ml'] - 4 * 10 * 4 * 0.8 * 0.9 * 2.5 / 1000) < 1e-6
+    summary = render_views(str(tmp_path / 'img.nii.gz'), str(tmp_path / 'seg.nii.gz'), str(tmp_path / 'v2.png'),
+                           at=(31, 3, 12), style='contour', crop=5)
+    assert summary['point_ijk'] == [31, 3, 12]
+
+
+def test_label_stats_components():
+    import numpy as np
+    from nnunetv2.hub.view import label_stats
+    seg = np.zeros((5, 5, 5), np.uint8)
+    seg[0, 0, 0] = seg[1, 1, 1] = 1  # touch only at a corner: one piece
+    seg[4, 4, 4] = 1  # apart: a second one
+    seg[0, 4, 0] = seg[1, 4, 1] = 2  # touch at an edge
+    stats = label_stats(seg, (1, 1, 1), lambda p: list(p))
+    assert [(s['value'], s['components']) for s in stats] == [(1, 2), (2, 1)]
+
+
+def test_view3d(tmp_path):
+    """Surfaces are the segmentation as it is (every component, also one-voxel specks), and the 3D view renders."""
+    import numpy as np
+    import SimpleITK as sitk
+    from scipy.ndimage import label
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from nnunetv2.hub.view import render_3d
+    from nnunetv2.hub.view3d import label_surfaces
+    arr = np.zeros((16, 40, 40), np.int16)  # (k, j, i)
+    zz, yy, xx = np.mgrid[:16, :40, :40]
+    arr[((zz - 8) * 2.5) ** 2 + ((yy - 20) * 0.8) ** 2 + ((xx - 15) * 0.8) ** 2 < 8 ** 2] = 1  # a ball
+    arr[4:12, 15:25, 28:34] = 2             # a box
+    arr[1, 2, 2] = 1                        # a one-voxel speck of label 1
+    for spacing in ((0.8, 0.8, 2.5), (1.0, 1.0, 1.0)):  # (x, y, z): thick slices and isotropic
+        for smooth in (True, False):
+            surfaces = label_surfaces(arr, spacing[::-1], smooth=smooth)
+            assert set(surfaces) == {1, 2}
+            for v, (verts, faces, normals) in surfaces.items():
+                assert len(faces) == len(normals) and faces.max() < len(verts)
+                # every component is there, the speck too, and nothing is merged
+                i, j = faces.ravel(), faces[:, [1, 2, 0]].ravel()
+                pieces = connected_components(coo_matrix((np.ones(len(i)), (i, j)), shape=(len(verts),) * 2))[0]
+                assert pieces == label(arr == v)[1]
+                if not smooth:  # exactly the voxels: within half a voxel of them
+                    box = np.argwhere(arr == v)
+                    assert (verts.min(0) >= (box.min(0) - 0.5)[::-1] * spacing - 1e-6).all()
+                    assert (verts.max(0) <= (box.max(0) + 0.5)[::-1] * spacing + 1e-6).all()
+    for name, a in (('img', arr * 100 + 10), ('seg', arr)):
+        im = sitk.GetImageFromArray(a)
+        im.SetSpacing((0.8, 0.8, 2.5))
+        sitk.WriteImage(im, str(tmp_path / f'{name}.nii.gz'))
+    summary = render_3d(str(tmp_path / 'img.nii.gz'), str(tmp_path / 'seg.nii.gz'), str(tmp_path / 'v3d.png'),
+                        frame=(800, 600))
+    assert (tmp_path / 'v3d.png').is_file() and [s['components'] for s in summary['labels']] == [2, 1]
+    render_3d(str(tmp_path / 'img.nii.gz'), str(tmp_path / 'seg.nii.gz'), str(tmp_path / 'v3d_2.png'), label=2,
+              crop=5, frame=(800, 600))
+    render_3d(str(tmp_path / 'img.nii.gz'), str(tmp_path / 'seg.nii.gz'), str(tmp_path / 'v3d_3.png'), opacity=0.65,
+              smooth=False, frame=(800, 600))
+    assert (tmp_path / 'v3d_2.png').is_file() and (tmp_path / 'v3d_3.png').is_file()
+
+
+# ---- models without a cross-validation (packaged fold_all_only) ----------------------------------------------------
+def test_cards_without_cross_validation():
+    from nnunetv2.hub.registry import render_dataset_card
+    from nnunetv2.hub.results import CV_DICE_DEFINITION, cv_dice_text
+    assert cv_dice_text(None) == 'n/a' and cv_dice_text(0.87654) == '0.8765'
+    v = 'nnUNetTrainer__nnUNetPlans__3d_fullres'
+    dataset_meta = {'short_name': 'release-x', 'description': 'a release model', 'license': 'CC-BY-NC-4.0',
+                    'source': {'name': 'X', 'url': 'https://x.org'}, 'labels': {'liver': 'liver'},
+                    'data_changes': 'none', 'results_note': 'There is no cross-validation.'}
+    info = {'dataset': 'Dataset999_X', 'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz',
+            'labels': {'background': 0, 'liver': 1}, 'regions_class_order': None, 'num_training_cases': 1683,
+            'cross_validation': False, 'default_variant': v,
+            'variants': {v: {'trainer': 'nnUNetTrainer', 'inference_trainer': None, 'plans': 'nnUNetPlans',
+                             'cv_dice': None, 'cv_dice_per_label': None, 'has_fold_all': True,
+                             'mirroring_axes': None, 'patch_size': [192, 192, 192],
+                             'spacing': [1.5, 1.5000000123, 1.5], 'num_parameters': 102451200,
+                             'network': 'PlainConvUNet'}}}
+    card = md.render_readme(dataset_meta, {'weights_license': 'CC-BY-NC-4.0'}, info)
+    assert '## Cross-validation results' not in card and CV_DICE_DEFINITION not in card
+    assert 'not cross-validated' in card and 'all 1683 training cases' in card and 'no cross-validation' in card
+    assert f'runs `{v}` with fold_all.' in card  # no test-time mirroring
+    assert f'| `{v}` | U-Net (nnU-Net default) | 192 x 192 x 192 | 1.5 x 1.5 x 1.5 | 102 M | no |' in card
+    # custom plans: network class, plans, planner and the note from hub.yaml
+    w = 'nnUNetTrainer__myPlans__3d_fullres'
+    info['variants'][w] = dict(info['variants'][v], plans='myPlans', network='ResidualEncoderUNet', batch_size=16,
+                               planner='myPlanner', mirroring_axes=[0, 1, 2])
+    card = md.render_readme(dataset_meta, {'weights_license': 'CC-BY-NC-4.0',
+                                           'variant_notes': {w: 'ResEnc L network, larger patch.'}}, info)
+    assert f'| `{w}` | ResEnc, custom plans `myPlans` | 192 x 192 x 192 | 1.5 x 1.5 x 1.5 | 102 M | axes 0, 1, 2 |' in card
+    assert f'- `{w}` uses custom plans (`myPlans`, planner `myPlanner`, batch size 16): ResEnc L network, larger patch.' in card
+    del info['variants'][w]
+    ds = {'short_name': 'release-x', 'description': 'd', 'source': {'name': 'X', 'url': 'https://x.org'},
+          'license': 'CC-BY-NC-4.0', 'license_per_source': {}, 'data_changes': 'none', 'obligations': [],
+          'citation': [], 'labels': {'liver': 'liver'}, 'label_values': {'liver': 1}, 'models': ['MIC-DKFZ/x']}
+    model = {'repo_id': 'MIC-DKFZ/x', 'revision': 'r' * 40, 'best_variant': v, 'cv_dice': None,
+             'cross_validation': False, 'weights_license': 'CC-BY-NC-4.0', 'tier': 'official'}
+    dcard = render_dataset_card(ds, [model])
+    assert '| n/a |' in dcard and 'Not cross-validated' in dcard and CV_DICE_DEFINITION not in dcard
+    # cross-validated models render as before
+    model.update(cv_dice=0.9, cross_validation=True)
+    dcard = render_dataset_card(ds, [model])
+    assert '| 0.9000 |' in dcard and CV_DICE_DEFINITION in dcard
+
+
+def test_register_without_cross_validation(monkeypatch):
+    import json
+    from nnunetv2.hub import registry as reg
+    files = {('me/x', 'model_info.json'): json.dumps({'dataset': 'Dataset999_X', 'cross_validation': False,
+                                                      'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz',
+                                                      'labels': {'background': 0, 'a': 1}}),
+             ('me/x', 'dataset.yaml'): 'short_name: release-x\n'}
+    registry_files = set()
+    commits = []
+
+    class Api:
+        def model_info(self, repo, revision=None):
+            return type('I', (), {'sha': 's' * 40})()
+
+        def repo_info(self, *a, **k):
+            pass
+
+        def list_repo_files(self, *a, **k):
+            return sorted(registry_files)
+
+        def create_commit(self, repo, ops, **k):
+            commits.append([o.path_in_repo for o in ops])
+            return type('C', (), {'commit_url': 'url', 'pr_url': 'pr'})()
+
+    def download(repo, filename, revision=None, repo_type='model', token=None):
+        if (repo, filename) in files:
+            return files[(repo, filename)]
+        if filename == 'index.json':
+            return json.dumps({'datasets': {'release-x': {
+                'models': index_models, 'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz',
+                'label_values': reg.label_values({'background': 0, 'a': 1}, None)}}})
+        if filename.endswith('dataset.yaml'):
+            return 'short_name: release-x\n'
+        raise FileNotFoundError(filename)
+
+    monkeypatch.setattr(reg, '_api', lambda token=None: Api())
+    monkeypatch.setattr(reg, '_download_text', download)
+    monkeypatch.setattr(reg, '_index_operations', lambda *a, **k: [])
+    index_models = []
+    reg.register('me/x', registry='reg', create_pr=False)  # new dataset: dataset.yaml, no splits
+    assert 'datasets/release-x/dataset.yaml' in commits[-1]
+    assert not any(p.endswith('splits_final.json') for p in commits[-1])
+    registry_files |= {'README.md', 'index.json', 'datasets/release-x/dataset.yaml', 'models/me__x.yaml'}
+    index_models = ['me/x']
+    reg.register('me/x', registry='reg', create_pr=False)  # the same model again (re-release): fine
+    files[('me/y', 'model_info.json')] = files[('me/x', 'model_info.json')]
+    files[('me/y', 'dataset.yaml')] = files[('me/x', 'dataset.yaml')]
+    with pytest.raises(RuntimeError, match='dataset of its own'):
+        reg.register('me/y', registry='reg', create_pr=False)  # another model cannot join it

@@ -20,6 +20,11 @@ This section groups the existing documentation by task.
 - [Run inference](run-inference.md)
 - [Memory-efficient (streaming) inference](run-inference-streaming.md) (optional alternative to `nnUNetv2_predict`)
 
+## Pretrained models
+
+- [Use pretrained models from the model hub](use-the-model-hub.md)
+- [Publish models on the model hub](publish-models-on-the-model-hub.md)
+
 ## Training options and related topics
 
 - [Use residual encoder presets](../resenc_presets.md)

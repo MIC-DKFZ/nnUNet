@@ -36,6 +36,7 @@ Useful entry points:
 - Dataset preparation: [Prepare a dataset](documentation/how-to/prepare-a-dataset.md)
 - Training workflow: [Train models](documentation/how-to/train-models.md)
 - Inference workflow: [Run inference](documentation/how-to/run-inference.md)
+- Pretrained models: [Use the model hub](documentation/how-to/use-the-model-hub.md)
 - Many classes or very large images: [Memory-efficient (streaming) inference](documentation/how-to/run-inference-streaming.md)
 - Recommended residual encoder presets: [Residual Encoder Presets in nnU-Net](documentation/resenc_presets.md)
 - Finetuning from nnssl self-supervised checkpoints: [Finetune from nnssl checkpoints](documentation/finetuning_from_nnssl_checkpoints.md)
