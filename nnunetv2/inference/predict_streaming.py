@@ -640,10 +640,14 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         fold's weights on the device, one forward pass on a zero patch through the same call as the streaming pass (CUDA
         kernels load; cuDNN finds its execution plans, which it caches per thread - so this has to run in the thread
         that runs the network later; a compiled network compiles here), the Gaussian tile weighting (cached), the
-        feature ring's output layer (cuBLAS) and the streaming kernels' self-test. The forward's memory stays in the allocator's cache for the first case. The
-        single-case path runs this while the case is preprocessed in a background thread, the batch path while its
-        workers start. Costs one patch of GPU time. CUDA and 3d configurations only (elsewhere a no-op); call after
-        _prepare_standalone_inference.
+        feature ring's output layer (cuBLAS) and the streaming kernels' self-test. The single-case path runs this while
+        the case is preprocessed in a background thread, the batch path while its workers start. Costs one patch of GPU
+        time. CUDA and 3d configurations only (elsewhere a no-op); call after _prepare_standalone_inference.
+        The forward's memory goes back to the device at the end (empty_cache). Kept in the allocator's cache, it was
+        held through the whole CPU phase that follows, once per case where cases are predicted one call at a time
+        (as the model hub does): 3.9 GB of a ResEnc L model's 4.3 GB on an RTX 4090 while the GPU waited for
+        preprocessing. Allocating it again for the first patch costs nothing measurable (GPU pass per case unchanged,
+        peak 0.2 GB lower), and the predictions are identical.
         """
         if self.device.type != 'cuda' or len(self.configuration_manager.patch_size) != 3:
             return
@@ -664,6 +668,7 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         self._streaming_kernels(ring_dtype)                  # their self-test, once per process
         del x, out
         torch.cuda.synchronize(self.device)
+        empty_cache(self.device)                             # see the docstring
 
     @torch.inference_mode()
     def predict_cases_streaming(self, cases: Sequence[Any], load_fn: Optional[Callable] = None,
