@@ -38,11 +38,13 @@ nnUNetv2_hub info kits2019                      # everything about one model
   for a specific input.
 - `--label` matches part of a label name, `--license` part of the weights license.
 
-Each result starts with the dataset's short name (`kits2019`, `msd-liver`, `brats2024-goat`), which is what you type in
-all other commands. Short names are the names people know the datasets by, with the full year for datasets that have
-yearly editions and the task for challenges with several. It is followed by the model repo, its tier (official or community), the modality and input
-channels, the cross-validation Dice, its rank among the models of the same dataset, the weights license and the
-labels.
+`search` lists one model per row, best matches first. Each row starts with the dataset's short name (`kits2019`,
+`msd-liver`, `brats2024-goat`), which is what you type in all other commands. Short names are the names people know
+the datasets by, with the full year for datasets that have yearly editions and the task for challenges with several.
+A model that is not the best of its dataset is listed by its repo id instead, with its rank. The row goes on with the
+modality and input channels, the weights license, and the labels that match your query with their own
+cross-validation Dice. Cross-validation Dice compares models of the same dataset only: datasets differ in images,
+annotation protocols and label definitions. `--json` adds the tier, all labels and the matched labels' output values.
 
 `info` shows the description of the training data, the input channels in the order the model expects them, the file
 ending, the integer value of each label in the output with that label's cross-validation Dice, the variants, the

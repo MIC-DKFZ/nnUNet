@@ -379,6 +379,45 @@ def test_search_modality_and_words():
     assert [r['model'] for r in search(index, text='prostate', modality='CT')] == []
 
 
+def test_search_order_matched_labels_and_table():
+    from nnunetv2.hub.cli import search_table
+    from nnunetv2.hub.client import search
+
+    def entry(short, labels, dice, models=1):
+        ds = {'short_name': short, 'labels': {k: k for k in labels}, 'label_values': {k: i + 1 for i, k in
+              enumerate(labels)}, 'channel_names': {'0': 'CT'}, 'description': 'abdominal CT', 'license': 'CC0-1.0',
+              'models': [f'org/{short}{i}' for i in range(models)]}
+        variant = {'cv_dice_per_label': {str(i + 1): d for i, d in enumerate(dice)}}
+        return ds, [{'repo_id': f'org/{short}{i}', 'dataset': short, 'tier': 'official', 'cv_dice': 0.9,
+                     'best_variant': 'v', 'variants': {'v': variant}, 'weights_license': 'CC-BY-4.0',
+                     'needs_external_trainer': False} for i in range(models)]
+
+    index = {'datasets': {}, 'models': []}
+    for short, labels, dice, models in [
+            ('many', ['left kidney', 'right kidney', 'liver', 'spleen'], [.9, .8, .95, .9], 1),
+            ('kid', ['kidney', 'kidney tumor'], [.97, .85], 1), ('kids', ['kidneys'], [.9], 2),
+            ('organs', ['kidney', 'liver', 'spleen'], [.96, .97, .95], 1), ('lung', ['lung'], [.98], 1)]:
+        ds, ms = entry(short, labels, dice, models)
+        index['datasets'][short] = ds
+        index['models'] += ms
+    rows = search(index, label='kidney')
+    # exact label first (fewer labels first), then whole word, then partial
+    assert [r['model'] for r in rows] == ['org/kid0', 'org/organs0', 'org/many0', 'org/kids0', 'org/kids1']
+    assert rows[0]['matched_labels'] == [{'label': 'kidney', 'value': 1, 'cv_dice': .97},
+                                         {'label': 'kidney tumor', 'value': 2, 'cv_dice': .85}]
+    assert [l['label'] for l in rows[2]['matched_labels']] == ['left kidney', 'right kidney']
+    assert [r['model'] for r in search(index, text='kidney')] == [r['model'] for r in rows]
+    assert [r['short_name'] for r in search(index)] == ['kid', 'kids', 'kids', 'lung', 'many', 'organs']
+    table = search_table(rows).splitlines()
+    assert table[0].split() == ['name', 'inputs', 'weights', 'license', 'rank', 'labels', '(CV', 'Dice', 'of', 'the',
+                                'matching', 'ones)']
+    assert table[1].split() == ['kid', 'CT', 'CC-BY-4.0', 'kidney', '0.97,', 'kidney', 'tumor', '0.85']
+    assert table[2].split()[-4:] == ['0.96', '(+2', 'other', 'labels)']
+    assert table[4].split()[:5] == ['kids', 'CT', 'CC-BY-4.0', '1', 'of'] and table[5].split()[0] == 'org/kids1'
+    assert 'Compare it only between models of the same dataset' in search_table(rows)
+    assert search_table([]) == 'no matching model'
+
+
 @pytest.mark.parametrize('direction', [(1, 0, 0, 0, 1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1),
                                        (0, 0, 1, 1, 0, 0, 0, 1, 0)])
 def test_view_coordinates(tmp_path, direction):

@@ -30,11 +30,13 @@ How to search:
   check that the sequences the user has are what a model needs.
 - `--label`: substring of a label name.
 
-Each result starts with the short name you use in all other commands (e.g. `kits2019`, `brats2024-goat`), then the repo,
-its tier (official or community), modality and input channels, the cross-validation (CV) Dice, its rank among the
-models of the same dataset, the weights license and the labels. `info` shows the description of the training data,
-the input channels in the order the model expects them, the file ending, the integer value each label gets in the
-output with that label's CV Dice, the licenses, and what to cite.
+`search` prints one row per model, best matches first: the name you use in all other commands (the short name, e.g.
+`kits2019`; a repo id for a model that is not the best of its dataset), the modality and input channels, the weights
+license, and the labels that match the query with their own cross-validation (CV) Dice (other labels are only
+counted). A rank column appears when a dataset has several models. `--json` has all labels, the tier, and
+`matched_labels` with each matched label's output value and CV Dice, so you need no `info` call to compare them.
+`info` shows the description of the training data, the input channels in the order the model expects them, the file
+ending, the integer value each label gets in the output with that label's CV Dice, the licenses, and what to cite.
 
 A model fits only if all of this holds:
 - the imaging matches its input channels: CT for CT models; for MRI the sequences (T1, T2, FLAIR, ADC, ...). A
@@ -43,10 +45,20 @@ A model fits only if all of this holds:
 - the images are similar to its training data (body region, population such as pediatric, contrast phase): read the
   description in `info`, and look at the user's image (size, spacing, intensity range).
 
-If several models fit, prefer the one whose training data are closest to the user's images, then the higher CV Dice
-of the structure the user needs (per label in `info`), then a license the user can work with. If no model fits, say
-so. Do not substitute a model trained on another modality or body region. If you have other segmentation tools
-available, they may cover what the hub does not.
+If several models fit:
+- Choose by how close the training data are to the user's images (modality and MRI sequences, body region,
+  population, contrast phase) and by the label definition: what exactly a label covers differs between datasets
+  (`kidney` and `kidney tumor` as separate labels, `left kidney` and `right kidney`, or `kidney and masses`).
+  `info` describes the data and the labels.
+- Never compare CV Dice across datasets. The images, annotation protocols and label definitions differ, so the
+  numbers are not comparable. Use CV Dice only to choose between models or variants of the same dataset.
+- Then prefer a license the user can work with.
+- Run several models only when it is not clear which one is best for the task, and then at most 2-3 candidates.
+- When the user wants many images segmented, try the candidates on a few cases first, compare the results with
+  `view`, then use one model for the rest. If it stays unclear, ask the user.
+
+If no model fits, say so. Do not substitute a model trained on another modality or body region. If you have other
+segmentation tools available, they may cover what the hub does not.
 
 ## 2. Go ahead or ask first
 

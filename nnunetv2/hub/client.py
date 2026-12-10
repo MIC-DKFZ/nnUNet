@@ -85,11 +85,34 @@ def modality(channel_names: Sequence[str]) -> str:
     return '+'.join(sorted(kinds))
 
 
+def label_dice(dataset: dict, variant: Optional[dict]) -> dict:
+    """
+    CV Dice of every label of one variant, keyed like dataset['labels']; None where there is none. Region-based models
+    store overlapping regions under keys like "(1, 2, 3)", which the index cannot map to their labels: those get None.
+    """
+    per_label = (variant or {}).get('cv_dice_per_label') or {}
+    return {k: per_label.get(str(v)) for k, v in (dataset.get('label_values') or {}).items()}
+
+
+def _word_start(word: str, text: str) -> bool:
+    """word occurs in text as the start of a word (case-insensitive): "ct" is in "CT" and "CTA", not in "contrast"."""
+    return re.search(r'(?<![a-z0-9])' + re.escape(word.lower()), text.lower()) is not None
+
+
+def _closeness(query: str, label: str) -> int:
+    """0: the label is the query, 1: the query is a whole word (or words) of the label, 2: anything else."""
+    query, label = query.lower().strip(), label.lower()
+    if query == label:
+        return 0
+    return 1 if re.search(r'(?<![a-z0-9])' + re.escape(query) + r'(?![a-z0-9])', label) else 2
+
+
 def _rows(index: dict) -> List[dict]:
     rows = []
     for m in index['models']:
         ds = index['datasets'][m['dataset']]
         channels = list((ds.get('channel_names') or {}).values())
+        dice = label_dice(ds, (m.get('variants') or {}).get(m['best_variant']))
         rows.append({
             'model': m['repo_id'], 'dataset': m['dataset'], 'short_name': ds.get('short_name'), 'tier': m['tier'],
             'modality': modality(channels),
@@ -97,8 +120,11 @@ def _rows(index: dict) -> List[dict]:
             'cv_dice': m['cv_dice'], 'best_variant': m['best_variant'],
             'weights_license': m['weights_license'], 'data_license': ds['license'],
             'needs_external_trainer': m['needs_external_trainer'],
-            'rank_in_dataset': ds['models'].index(m['repo_id']) + 1,
+            'rank_in_dataset': ds['models'].index(m['repo_id']) + 1, 'models_in_dataset': len(ds['models']),
+            'num_labels': len(ds['labels']),
             'description': ds['description'], 'source': (ds.get('source') or {}).get('name', ''),
+            '_labels': [{'label': name, 'value': (ds.get('label_values') or {}).get(k), 'cv_dice': dice.get(k)}
+                        for k, name in ds['labels'].items()],
         })
     return rows
 
@@ -110,12 +136,18 @@ def search(index: dict, text: Optional[str] = None, label: Optional[str] = None,
     the name of the source, the description, label or channel names ("ct" finds CT and CTA, not "contrast").
     label / channel / license: substring, case-insensitive. modality: CT, MRI, PET or other (see modality()).
     commercial: only weights licenses without NC (a hint, not legal advice).
+
+    Every result has matched_labels: the labels that match `label` (or a word of `text`), each with its value in the
+    output and its CV Dice (best variant). Best matches come first: words found in labels, names or channels before
+    words found only in the description, then a label that is the query before one that contains it as a word, then
+    models with fewer labels. Without text or label the order is by short name.
     """
+    words = text.lower().split() if text else []
     out = []
     for r in _rows(index):
         hay = ' '.join([r['dataset'], r['short_name'] or '', r['source'], r['description'],
-                        ' '.join(r['labels']), ' '.join(r['channels']), r['modality']]).lower()
-        if text and not all(re.search(r'(?<![a-z0-9])' + re.escape(w), hay) for w in text.lower().split()):
+                        ' '.join(r['labels']), ' '.join(r['channels']), r['modality']])
+        if not all(_word_start(w, hay) for w in words):
             continue
         if modality and modality.lower() not in r['modality'].lower().split('+'):
             continue
@@ -127,8 +159,23 @@ def search(index: dict, text: Optional[str] = None, label: Optional[str] = None,
             continue
         if commercial and '-nc' in r['weights_license'].lower():
             continue
+        labels = r.pop('_labels')
+        if label:
+            r['matched_labels'] = [l for l in labels if label.lower() in l['label'].lower()]
+        else:
+            r['matched_labels'] = [l for l in labels if any(_word_start(w, l['label']) for w in words)]
+        named = ' '.join(r['labels'] + r['channels'] + [r['dataset'], r['short_name'] or '', r['source'],
+                                                        r['modality']])
+        query = label or ' '.join(words)
+        r['_order'] = (-sum(_word_start(w, named) for w in words),
+                       min((_closeness(query, l['label']) for l in r['matched_labels']), default=3),
+                       r['num_labels'] if r['matched_labels'] else 0,
+                       r['short_name'] or r['dataset'], r['rank_in_dataset'])
         out.append(r)
-    return sorted(out, key=lambda r: (r['dataset'], r['rank_in_dataset']))
+    out.sort(key=lambda r: r['_order'])
+    for r in out:
+        del r['_order']
+    return out
 
 
 def _dataset_number(dataset_name: str) -> Optional[int]:

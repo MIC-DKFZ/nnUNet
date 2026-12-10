@@ -43,17 +43,49 @@ def _print(obj, as_json: bool, text: str):
     print(json.dumps(obj, indent=1) if as_json else text)
 
 
+def search_table(rows: list) -> str:
+    """
+    One row per model, as search() ordered them: the name to use in other commands, inputs, weights license, the
+    rank among the models of its dataset (only if a dataset has several), and the labels that matched the query with
+    their own CV Dice (without a match: the first labels).
+    """
+    if not rows:
+        return 'no matching model'
+
+    def labels(r):
+        if r['matched_labels']:
+            shown = ', '.join(l['label'] + ('' if l['cv_dice'] is None else f' {l["cv_dice"]:.2f}')
+                              for l in r['matched_labels'])
+            rest = r['num_labels'] - len(r['matched_labels'])
+            text = shown + (f' (+{rest} other label{"s" if rest > 1 else ""})' if rest else '')
+        else:
+            text = ', '.join(r['labels'][:4]) + (f', ... ({r["num_labels"]} labels)' if r['num_labels'] > 4 else '')
+        flags = (['community'] if r['tier'] != 'official' else []) + \
+            (['needs external trainer'] if r['needs_external_trainer'] else []) + \
+            (['no cross-validation'] if r['cv_dice'] is None else [])
+        return text + ''.join(f'  [{f}]' for f in flags)
+
+    several = any(r['models_in_dataset'] > 1 for r in rows)
+    header = ['name', 'inputs', 'weights license'] + (['rank'] if several else []) + \
+        ['labels (CV Dice of the matching ones)' if any(r['matched_labels'] for r in rows) else 'labels']
+    table = [header] + [
+        [r['short_name'] or r['dataset'] if r['rank_in_dataset'] == 1 else r['model'],
+         r['modality'] if r['channels'] == [r['modality']] else f'{r["modality"]} ({", ".join(r["channels"])})',
+         r['weights_license']] +
+        ([f'{r["rank_in_dataset"]} of {r["models_in_dataset"]}' if r['models_in_dataset'] > 1 else ''] if several
+         else []) + [labels(r)] for r in rows]
+    widths = [max(len(row[i]) for row in table) for i in range(len(header) - 1)]
+    lines = ['  '.join([c.ljust(w) for c, w in zip(row, widths)] + [row[-1]]).rstrip() for row in table]
+    note = ('CV Dice: per label, from the 5-fold cross-validation on the model\'s own dataset. Compare it only between '
+            'models of the same dataset.\nAll labels, inputs and citations: nnUNetv2_hub info NAME')
+    return '\n'.join(lines) + '\n\n' + note
+
+
 def _search(args):
     from nnunetv2.hub.client import load_index, search
     rows = search(load_index(args.registry), text=' '.join(args.text) if args.text else None, label=args.label,
                   channel=args.channel, license=args.license, commercial=args.commercial, modality=args.modality)
-    lines = [f'{r["short_name"] or r["dataset"]}  ({r["model"]}, {r["tier"]})  {r["modality"]}, inputs: '
-             f'{", ".join(r["channels"])}  '
-             f'CV Dice {cv_dice_text(r["cv_dice"])}  rank {r["rank_in_dataset"]}  {r["weights_license"]}  '
-             f'labels: {", ".join(r["labels"])}'
-             + ('  [needs external trainer]' if r['needs_external_trainer'] else '') for r in rows]
-    _print([{k: v for k, v in r.items() if k != 'description'} for r in rows], args.json,
-           '\n'.join(lines) if lines else 'no matching model')
+    _print([{k: v for k, v in r.items() if k != 'description'} for r in rows], args.json, search_table(rows))
 
 
 def _info(args):
@@ -270,7 +302,8 @@ def main():
     b.add_argument('--registry', default=DEFAULT_REGISTRY, help=f'registry repo (default {DEFAULT_REGISTRY})')
     b.set_defaults(func=_build_index)
 
-    s = sub.add_parser('search', help='Search the hub. All filters are optional; without any, every model is listed')
+    s = sub.add_parser('search', help='Search the hub, best matches first. All filters are optional; without any, '
+                                      'every model is listed. --json adds the CV Dice of the matched labels')
     s.add_argument('text', nargs='*', help='words that must occur (as the start of a word) in the dataset name, '
                                            'description, labels or channels, e.g. liver tumor CT')
     s.add_argument('--label', default=None)
