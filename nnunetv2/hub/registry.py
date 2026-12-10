@@ -23,7 +23,7 @@ from typing import Dict, List, Optional, Tuple
 
 import yaml
 
-from nnunetv2.hub.metadata import SHORT_NAME_RE, label_table, label_values, model_citations, usage_lines
+from nnunetv2.hub.metadata import SHORT_NAME_RE, label_entries, label_table, label_values, model_citations, usage_lines
 from nnunetv2.hub.results import CV_DICE_DEFINITION, cv_dice_text
 
 DEFAULT_REGISTRY = os.environ.get('nnUNet_hub_registry', 'MIC-DKFZ/nnUNet_hub')
@@ -113,6 +113,8 @@ def build_index(entries: List[dict], dataset_metas: Dict[str, dict], token=None)
             'data_changes': meta['data_changes'], 'results_note': meta.get('results_note'), 'labels': meta['labels'],
             'label_values': label_values(info['labels'], info.get('regions_class_order')) if info.get('labels') else {},
             'region_based': bool(info.get('regions_class_order')),
+            # region-based: the training labels each region covers, as in dataset.json (they name its CV Dice entry)
+            'regions': dict(label_entries(info)) if info.get('regions_class_order') else None,
             'channel_names': info.get('channel_names'), 'file_ending': info.get('file_ending'),
             'num_training_cases': info.get('num_training_cases'),
             'models': [m['repo_id'] for m in ranked],

@@ -85,13 +85,21 @@ def modality(channel_names: Sequence[str]) -> str:
     return '+'.join(sorted(kinds))
 
 
+def dice_key(definition) -> str:
+    """How nnU-Net's summary.json names a label (2 -> "2") or a region of several labels ([1, 2, 3] -> "(1, 2, 3)")."""
+    return str(tuple(definition)) if isinstance(definition, (list, tuple)) else str(definition)
+
+
 def label_dice(dataset: dict, variant: Optional[dict]) -> dict:
     """
     CV Dice of every label of one variant, keyed like dataset['labels']; None where there is none. Region-based models
-    store overlapping regions under keys like "(1, 2, 3)", which the index cannot map to their labels: those get None.
+    store their regions under keys like "(1, 2, 3)": dataset['regions'] (indexes built since nnU-Net 2.9.0) maps them
+    to their labels. Without it a region is looked up by its output value, which finds only single-label regions.
     """
     per_label = (variant or {}).get('cv_dice_per_label') or {}
-    return {k: per_label.get(str(v)) for k, v in (dataset.get('label_values') or {}).items()}
+    regions = dataset.get('regions') or {}
+    return {k: per_label.get(dice_key(regions[k]) if k in regions else str(v))
+            for k, v in (dataset.get('label_values') or {}).items()}
 
 
 def _word_start(word: str, text: str) -> bool:

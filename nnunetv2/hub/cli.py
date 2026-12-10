@@ -1,5 +1,6 @@
 """Entry point `nnUNetv2_hub`."""
 import argparse
+import os
 import sys
 
 from nnunetv2.hub.registry import DEFAULT_REGISTRY
@@ -43,11 +44,11 @@ def _print(obj, as_json: bool, text: str):
     print(json.dumps(obj, indent=1) if as_json else text)
 
 
-def search_table(rows: list) -> str:
+def search_table(rows: list, bold: bool = False) -> str:
     """
-    One row per model, as search() ordered them: the name to use in other commands, inputs, weights license, the
-    rank among the models of its dataset (only if a dataset has several), and the labels that matched the query with
-    their own CV Dice (without a match: the first labels).
+    One row per model, as search() ordered them: the name to use in other commands (in bold with bold=True, for
+    terminals), inputs, weights license, the rank among the models of its dataset (only if a dataset has several),
+    and the labels that matched the query with their own CV Dice (without a match: the first labels).
     """
     if not rows:
         return 'no matching model'
@@ -76,6 +77,8 @@ def search_table(rows: list) -> str:
          else []) + [labels(r)] for r in rows]
     widths = [max(len(row[i]) for row in table) for i in range(len(header) - 1)]
     lines = ['  '.join([c.ljust(w) for c, w in zip(row, widths)] + [row[-1]]).rstrip() for row in table]
+    if bold:  # the name column of the model rows; padding is computed on the plain text
+        lines = [lines[0]] + [f'\033[1m{row[0]}\033[0m{line[len(row[0]):]}' for row, line in zip(table[1:], lines[1:])]
     note = ('CV Dice: per label, from the 5-fold cross-validation on the model\'s own dataset. Compare it only between '
             'models of the same dataset.\nAll labels, inputs and citations: nnUNetv2_hub info NAME')
     return '\n'.join(lines) + '\n\n' + note
@@ -85,18 +88,19 @@ def _search(args):
     from nnunetv2.hub.client import load_index, search
     rows = search(load_index(args.registry), text=' '.join(args.text) if args.text else None, label=args.label,
                   channel=args.channel, license=args.license, commercial=args.commercial, modality=args.modality)
-    _print([{k: v for k, v in r.items() if k != 'description'} for r in rows], args.json, search_table(rows))
+    bold = sys.stdout.isatty() and not os.environ.get('NO_COLOR')
+    _print([{k: v for k, v in r.items() if k != 'description'} for r in rows], args.json, search_table(rows, bold))
 
 
 def _info(args):
-    from nnunetv2.hub.client import citations, default_folds, load_index, resolve
+    from nnunetv2.hub.client import citations, default_folds, label_dice, load_index, resolve
     index = load_index(args.registry)
     record, variant = resolve(index, args.name, args.variant)
     ds = index['datasets'][record['dataset']]
     folds = [str(f) for f in default_folds(record, variant)]
     cite = citations(record, ds, streaming=False)
     out = {'model': record, 'selected_variant': variant, 'default_folds': folds, 'dataset': ds, 'citation': cite}
-    per_label = record['variants'][variant].get('cv_dice_per_label') or {}
+    dice = label_dice(ds, record['variants'][variant])
     labels = sorted((ds.get('label_values') or {}).items(), key=lambda kv: kv[1])
     text = [f'{record["repo_id"]}@{record["revision"][:8]} ({record["tier"]}), dataset {ds["short_name"]} '
             f'({ds["source"].get("name", "")}; trained as {record["nnunet_dataset"]})',
@@ -104,8 +108,8 @@ def _info(args):
             f'  input channels (in this order): {", ".join(ds["channel_names"].values())}; file ending '
             f'{ds["file_ending"]}',
             '  labels (value in the output: name, CV Dice of this variant): ' + ', '.join(
-                f'{v}: {ds["labels"].get(k, k)}' + (f' ({per_label[str(v)]:.2f})' if per_label.get(str(v)) is not None
-                                                     else '') for k, v in labels),
+                f'{v}: {ds["labels"].get(k, k)}' + (f' ({dice[k]:.2f})' if dice.get(k) is not None else '')
+                for k, v in labels),
             f'  data license {ds["license"]}, weights license {record["weights_license"]}']
     text += [f'  obligation: {o}' for o in ds.get('obligations') or []]
     if ds.get('acknowledgement'):

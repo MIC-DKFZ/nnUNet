@@ -416,6 +416,24 @@ def test_search_order_matched_labels_and_table():
     assert table[4].split()[:5] == ['kids', 'CT', 'CC-BY-4.0', '1', 'of'] and table[5].split()[0] == 'org/kids1'
     assert 'Compare it only between models of the same dataset' in search_table(rows)
     assert search_table([]) == 'no matching model'
+    bold = search_table(rows, bold=True).splitlines()
+    assert bold[0] == table[0] and bold[1].startswith('\033[1mkid\033[0m ') and '\033' not in bold[1][12:]
+    assert bold[1].replace('\033[1m', '').replace('\033[0m', '') == table[1]
+
+
+def test_label_dice_regions():
+    from nnunetv2.hub.client import dice_key, label_dice
+    assert dice_key(2) == '2' and dice_key([3]) == '(3,)' and dice_key([1, 2, 3]) == '(1, 2, 3)'
+    # kits2023-like: output values from regions_class_order, CV Dice keyed by the regions as summary.json names them
+    ds = {'labels': {'kidney': 'kidney and masses', 'masses': 'masses', 'tumor': 'tumor'},
+          'label_values': {'kidney': 1, 'masses': 3, 'tumor': 2}, 'region_based': True,
+          'regions': {'kidney': [1, 2, 3], 'masses': [2, 3], 'tumor': 2}}
+    variant = {'cv_dice_per_label': {'(1, 2, 3)': .97, '(2, 3)': .86, '2': .82}}
+    assert label_dice(ds, variant) == {'kidney': .97, 'masses': .86, 'tumor': .82}
+    del ds['regions']  # index without region definitions: only the single-label region is found
+    assert label_dice(ds, variant) == {'kidney': None, 'masses': None, 'tumor': .82}
+    assert label_dice({'label_values': {'liver': 1}}, {'cv_dice_per_label': {'1': .9}}) == {'liver': .9}
+    assert label_dice({'label_values': {'liver': 1}}, None) == {'liver': None}
 
 
 @pytest.mark.parametrize('direction', [(1, 0, 0, 0, 1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1),
