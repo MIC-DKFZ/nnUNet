@@ -27,7 +27,7 @@ Start here:
 ### Users coming from nnU-Net v1
 
 1. [TLDR migration guide from v1](tldr_migration_guide_from_v1.md)
-2. [What is different in v2?](changelog.md)
+2. [What is different in v2?](changes-for-custom-trainers.md#what-is-different-in-v2)
 
 ### Researchers extending nnU-Net
 

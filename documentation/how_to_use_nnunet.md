@@ -188,7 +188,7 @@ a plot of the training (blue) and validation (red) loss during training. Also sh
 the compressed softmax outputs (saved as .npz files) are in here as well.
 
 Models trained with older nnU-Net versions have `.pth` checkpoints instead. They are still read everywhere a checkpoint
-is read, and `nnUNetv2_convert_checkpoints_to_safetensors` converts them (see the changelog).
+is read, and `nnUNetv2_convert_checkpoints_to_safetensors` converts them (see the [release history](../CHANGELOG.md)).
 
 During training it is often useful to watch the progress. We therefore recommend that you have a look at the generated
 progress.png when running the first training. It is updated at most once a minute (`plot_progress_every_s` of

@@ -5,7 +5,7 @@ This section is for understanding how nnU-Net works and why specific design choi
 ## Core concepts
 
 - [How nnU-Net works](how-nnunet-works.md)
-- [What is different in v2?](../changelog.md)
+- [What is different in v2?](../changes-for-custom-trainers.md#what-is-different-in-v2)
 - [Intensity normalization](intensity-normalization.md)
 - [Region-based training](../region_based_training.md)
 - [Learning from sparse annotations with ignore labels](../ignore_label.md)

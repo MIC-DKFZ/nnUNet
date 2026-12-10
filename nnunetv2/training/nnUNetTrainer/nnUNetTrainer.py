@@ -553,7 +553,7 @@ class nnUNetTrainer(object):
             # graph lets inductor share that work and AOTAutograd recompute instead of saving (-35 % peak VRAM and
             # 1.65x faster for the loss at 119 classes / 160^3). The dice term is bit-identical; the CE's log_softmax
             # runs in fp32 instead of the fp16 of eager autocast, which is closer to an fp64 reference. Measurements and
-            # the Dice check against the previous wiring: documentation/changelog.md.
+            # the Dice check against the previous wiring: documentation/changes-for-custom-trainers.md.
             set_default_inductor_cache_dir()
             loss = torch.compile(loss)
 

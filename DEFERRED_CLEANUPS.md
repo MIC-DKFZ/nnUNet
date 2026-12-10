@@ -13,7 +13,7 @@ execute it. Say what to do, why it is deferred, and what breaks — the last one
 reconstruct.
 
 **Executing entries.** When the blocking release arrives, work through the section top to bottom, delete each
-entry as it lands, and mention the removals in `documentation/changelog.md`.
+entry as it lands, and mention the removals in `documentation/changes-for-custom-trainers.md`.
 
 ---
 

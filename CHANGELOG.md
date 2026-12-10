@@ -3,7 +3,7 @@
 This file lists the changes in each release of nnU-Net v2 that matter to users. These are new features and commands,
 changed defaults and behaviour, removed features, new requirements and notable bug fixes. Code that subclasses or
 imports nnU-Net (custom trainers, readers, preprocessors and scripts) may need more detail when it is updated. That
-detail is in [Changes that affect custom trainers](documentation/changelog.md), and the entries below link to it.
+detail is in [Changes that affect custom trainers](documentation/changes-for-custom-trainers.md), and the entries below link to it.
 
 The dates are the dates of the release tags.
 
@@ -570,25 +570,25 @@ and to extend. See [What is different in v2?][v2-diff] and the
 - nnU-Net v1 and v2 can be installed side by side. Datasets (not trained models) can be converted from v1 with
   `nnUNetv2_convert_old_nnUNet_dataset`.
 
-[ct-sigusr1]: documentation/changelog.md#-num_gpus-x-the-launcher-passes-sigusr1-on-to-its-workers
-[ct-wandb]: documentation/changelog.md#ddp-wb-runs-on-global-rank-0-only
-[ct-pickles]: documentation/changelog.md#no-pickles-case-properties-are-json-files-older-pickles-are-loaded-restricted
-[ct-patches]: documentation/changelog.md#training-patches-of-small-cases-move-a-minimum-range-of-patch-positions-along-every-axis
-[ct-pgps]: documentation/changelog.md#progressive-growing-of-patch-size-pgpsefficiencymixin-and-trainers-that-use-it
-[ct-sv]: documentation/changelog.md#streaming-final-validation-streamingvalidationmixin-and-trainers-that-use-it
-[ct-readers]: documentation/changelog.md#nifti-readers-images-already-in-memory-and-fewer-copies-of-the-image
-[ct-cudnn]: documentation/changelog.md#nnunetpredictor-no-longer-turns-on-torchbackendscudnnbenchmark
-[ct-weights]: documentation/changelog.md#nnunetpredictor-keeps-a-single-models-weights-loaded
-[ct-return-seg]: documentation/changelog.md#inference-preprocessing-can-skip-the-nonzero-mask-return_segfalse
-[ct-loop]: documentation/changelog.md#training-loop-fused-sgd-step-outputs-stay-on-the-gpu-progresspng-at-most-once-a-minute
-[ct-best]: documentation/changelog.md#checkpoint_best-is-written-through-_maybe_save_checkpoint_best
-[ct-oversample]: documentation/changelog.md#ddp-oversample_foreground_percent-is-the-value-for-the-whole-batch-again-after-_set_batch_size_and_oversample
-[ct-checkpoints]: documentation/changelog.md#checkpoints-are-safetensors-files-now-pth-checkpoints-are-still-read
-[ct-loss]: documentation/changelog.md#the-compound-loss-is-compiled-as-a-whole-and-_build_loss-picks-its-loss-classes-from-class-attributes
-[ct-online-eval]: documentation/changelog.md#the-online-evaluation-no-longer-builds-a-one-hot
-[ct-resampling]: documentation/changelog.md#segmentation-resampling-ties-are-broken-differently-and-the-memory-efficient-branch-is-now-the-default
-[ct-split]: documentation/changelog.md#ddp-do_split-must-be-called-by-all-ranks
-[ct-tiff]: documentation/changelog.md#2d-tiff-predictions-use-packbits-tiff-may-select-naturalimage2dio
-[ct-ranks]: documentation/changelog.md#multi-node-ddp-local_rank-is-no-longer-the-rank-you-want-for-file-writes
-[v2-diff]: documentation/changelog.md#what-is-different-in-v2
+[ct-sigusr1]: documentation/changes-for-custom-trainers.md#-num_gpus-x-the-launcher-passes-sigusr1-on-to-its-workers
+[ct-wandb]: documentation/changes-for-custom-trainers.md#ddp-wb-runs-on-global-rank-0-only
+[ct-pickles]: documentation/changes-for-custom-trainers.md#no-pickles-case-properties-are-json-files-older-pickles-are-loaded-restricted
+[ct-patches]: documentation/changes-for-custom-trainers.md#training-patches-of-small-cases-move-a-minimum-range-of-patch-positions-along-every-axis
+[ct-pgps]: documentation/changes-for-custom-trainers.md#progressive-growing-of-patch-size-pgpsefficiencymixin-and-trainers-that-use-it
+[ct-sv]: documentation/changes-for-custom-trainers.md#streaming-final-validation-streamingvalidationmixin-and-trainers-that-use-it
+[ct-readers]: documentation/changes-for-custom-trainers.md#nifti-readers-images-already-in-memory-and-fewer-copies-of-the-image
+[ct-cudnn]: documentation/changes-for-custom-trainers.md#nnunetpredictor-no-longer-turns-on-torchbackendscudnnbenchmark
+[ct-weights]: documentation/changes-for-custom-trainers.md#nnunetpredictor-keeps-a-single-models-weights-loaded
+[ct-return-seg]: documentation/changes-for-custom-trainers.md#inference-preprocessing-can-skip-the-nonzero-mask-return_segfalse
+[ct-loop]: documentation/changes-for-custom-trainers.md#training-loop-fused-sgd-step-outputs-stay-on-the-gpu-progresspng-at-most-once-a-minute
+[ct-best]: documentation/changes-for-custom-trainers.md#checkpoint_best-is-written-through-_maybe_save_checkpoint_best
+[ct-oversample]: documentation/changes-for-custom-trainers.md#ddp-oversample_foreground_percent-is-the-value-for-the-whole-batch-again-after-_set_batch_size_and_oversample
+[ct-checkpoints]: documentation/changes-for-custom-trainers.md#checkpoints-are-safetensors-files-now-pth-checkpoints-are-still-read
+[ct-loss]: documentation/changes-for-custom-trainers.md#the-compound-loss-is-compiled-as-a-whole-and-_build_loss-picks-its-loss-classes-from-class-attributes
+[ct-online-eval]: documentation/changes-for-custom-trainers.md#the-online-evaluation-no-longer-builds-a-one-hot
+[ct-resampling]: documentation/changes-for-custom-trainers.md#segmentation-resampling-ties-are-broken-differently-and-the-memory-efficient-branch-is-now-the-default
+[ct-split]: documentation/changes-for-custom-trainers.md#ddp-do_split-must-be-called-by-all-ranks
+[ct-tiff]: documentation/changes-for-custom-trainers.md#2d-tiff-predictions-use-packbits-tiff-may-select-naturalimage2dio
+[ct-ranks]: documentation/changes-for-custom-trainers.md#multi-node-ddp-local_rank-is-no-longer-the-rank-you-want-for-file-writes
+[v2-diff]: documentation/changes-for-custom-trainers.md#what-is-different-in-v2
 [graceful-stop]: documentation/multi_gpu_training.md#stopping-gracefully-when-a-cluster-job-runs-out-of-time

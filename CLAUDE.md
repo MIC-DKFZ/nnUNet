@@ -29,7 +29,7 @@ parse our output files. A rename or a signature change that looks harmless here 
 they will not find out until a training crashes hours in.
 
 So: prefer additive changes. If a change does break third-party code, it needs an entry in
-[`documentation/changelog.md`](documentation/changelog.md) under "Changes that affect custom trainers",
+[`documentation/changes-for-custom-trainers.md`](documentation/changes-for-custom-trainers.md),
 spelling out the old and the new way. If the right cleanup cannot be done without breaking people, do not do
 it quietly and do not leave it in a commit message — add it to `DEFERRED_CLEANUPS.md` under the release that
 can execute it, saying what to do, why it is deferred and what breaks.
