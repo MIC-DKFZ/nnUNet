@@ -77,7 +77,7 @@ Segmentation. arXiv:XXXX.XXXXX.
 
 - nnU-Net v2 is a complete reimplementation of the original nnU-Net with improved code structure and extensibility.
 - Not every dataset creates every configuration. For example, the cascade is only generated when the dataset characteristics justify it.
-- Detailed historical changes are summarized in [What is different in v2?](documentation/changelog.md).
+- The release history is in [CHANGELOG.md](CHANGELOG.md). Changes that affect custom trainers are described in [documentation/changelog.md](documentation/changelog.md), which also summarizes what is different in v2.
 
 # Acknowledgements
 <img src="documentation/assets/HI_Logo.png" height="100px" />
