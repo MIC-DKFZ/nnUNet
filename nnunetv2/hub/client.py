@@ -282,19 +282,103 @@ def default_folds(record: dict, variant: str) -> Tuple[Union[int, str], ...]:
     return ('all',) if record['variants'][variant]['has_fold_all'] else (0, 1, 2, 3, 4)
 
 
+def _forwarding_tqdm(bar):
+    """
+    A tqdm class for hf_hub_download(tqdm_class=...) that shows nothing itself and moves `bar` by the bytes of each
+    file, so several files share one bar. A file counts as far as the larger of the bytes written and, for Xet
+    downloads, the bytes received (written bytes come in large steps), at most its size.
+    """
+    import threading
+    from huggingface_hub.utils import tqdm as hf_tqdm
+    lock = threading.Lock()
+
+    class ForwardingTqdm(hf_tqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs['disable'] = True
+            super().__init__(*args, **kwargs)
+            self._written = self._received = self._shown = 0
+            self._advance(written=kwargs.get('initial') or 0)  # bytes of a resumed download
+
+        def _advance(self, written=0, received=0):
+            with lock:
+                self._written += written
+                self._received += received
+                done = max(self._written, self._received)
+                if self.total:
+                    done = min(done, self.total)
+                bar.update(done - self._shown)
+                self._shown = done
+
+        def update(self, n=1):
+            self._advance(written=n or 0)
+
+        def update_transfer(self, n=1):  # its presence makes Xet report through this bar only, not a second one
+            self._advance(received=n or 0)
+
+        def set_transfer_postfix_str(self, *args, **kwargs):
+            pass
+
+    return ForwardingTqdm
+
+
+def _fetch(repo_id: str, revision: str, paths: Sequence[str], local_dir: Optional[str] = None) -> str:
+    """
+    Downloads those of `paths` that exist in the repo at `revision` (a commit) and returns the snapshot folder.
+    Progress is shown in bytes, not in files: with huggingface_hub >= 1 as one bar over all files still missing,
+    before that as one bar per file (the large checkpoints). Like every huggingface_hub bar, it shows only on a
+    terminal and not with HF_HUB_DISABLE_PROGRESS_BARS. Offline, or if the repo cannot be listed, this falls back to
+    snapshot_download, which serves the cache.
+    """
+    import inspect
+    from concurrent.futures import ThreadPoolExecutor
+    from huggingface_hub import HfApi, hf_hub_download, snapshot_download, try_to_load_from_cache
+    from huggingface_hub.utils import tqdm as hf_tqdm
+    cache_dir = None if local_dir else CACHE_DIR
+    try:
+        files = {f.path: f.size for f in HfApi().get_paths_info(repo_id, list(paths), revision=revision)
+                 if getattr(f, 'size', None) is not None}  # folders have no size
+    except Exception:
+        files = {}
+    if not files:
+        return snapshot_download(repo_id, revision=revision, allow_patterns=list(paths), cache_dir=cache_dir,
+                                 local_dir=local_dir)
+
+    def present(path):
+        if local_dir:
+            target = os.path.join(local_dir, path)
+            return os.path.isfile(target) and os.path.getsize(target) == files[path]
+        return isinstance(try_to_load_from_cache(repo_id, path, cache_dir=cache_dir, revision=revision), str)
+
+    missing = sum(size for path, size in files.items() if not present(path))
+    bar, extra = None, {}
+    if missing and 'tqdm_class' in inspect.signature(hf_hub_download).parameters:
+        bar = hf_tqdm(total=missing, unit='B', unit_scale=True, desc=f'Downloading {repo_id}', name='nnunetv2.hub',
+                      disable=None)  # None: only on a terminal
+        extra = {'tqdm_class': _forwarding_tqdm(bar)}
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            got = list(pool.map(lambda p: (p, hf_hub_download(repo_id, p, revision=revision, cache_dir=cache_dir,
+                                                               local_dir=local_dir, **extra)), files))
+    finally:
+        if bar is not None:
+            bar.close()
+    if local_dir:
+        return os.path.realpath(local_dir)
+    path, file = got[0]
+    return file[:-len(path)].rstrip('/\\')
+
+
 def download(record: dict, variant: str, folds: Sequence[Union[int, str]], local_dir: Optional[str] = None) -> str:
     """
     Fetches what predicting with `folds` of `variant` needs, at the record's revision, and checks it is safe to load
     (safetensors weights, allowed network classes). Returns the variant folder.
     """
-    from huggingface_hub import snapshot_download
     dataset = record['nnunet_dataset']  # the folder in the model repo
     base = f'{dataset}/{variant}'
     patterns = [f'{base}/plans.json', f'{base}/dataset.json', f'{base}/dataset_fingerprint.json',
                 'model_info.json', 'hub.yaml', 'dataset.yaml', 'README.md']
     patterns += [f'{base}/fold_{f}/checkpoint_final.safetensors' for f in folds]
-    root = snapshot_download(record['repo_id'], revision=record['revision'], allow_patterns=patterns,
-                             cache_dir=None if local_dir else CACHE_DIR, local_dir=local_dir)
+    root = _fetch(record['repo_id'], record['revision'], patterns, local_dir)
     model_dir = os.path.join(root, dataset, variant)
     # with the .safetensors file present, nnU-Net never falls back to a pickled .pth of the same name
     missing = [str(f) for f in folds

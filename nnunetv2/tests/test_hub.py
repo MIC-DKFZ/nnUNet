@@ -421,6 +421,34 @@ def test_search_order_matched_labels_and_table():
     assert bold[1].replace('\033[1m', '').replace('\033[0m', '') == table[1]
 
 
+def test_forwarding_tqdm_counts_bytes_once():
+    from nnunetv2.hub.client import _forwarding_tqdm
+
+    class Bar:
+        n = 0
+
+        def update(self, k):
+            self.n += k
+
+    bar = Bar()
+    cls = _forwarding_tqdm(bar)
+    assert callable(getattr(cls, 'update_transfer', None))  # Xet then reports through it once, not twice
+    a = cls(total=100, initial=10)  # resumed download: 10 bytes were already there
+    assert bar.n == 10
+    a.update_transfer(40)  # Xet: received bytes run ahead of the written ones
+    a.update(20)  # 30 written, 40 received: the file counts 40
+    assert bar.n == 40
+    a.update(70)  # all written; received never pushes a file past its size
+    a.update_transfer(200)
+    assert bar.n == 100
+    b = cls(total=50)  # plain HTTP: only written bytes
+    b.update(25)
+    b.set_postfix_str('1 MB/s')
+    b.set_transfer_postfix_str('1 MB/s')
+    b.close()
+    assert bar.n == 125
+
+
 def test_label_dice_regions():
     from nnunetv2.hub.client import dice_key, label_dice
     assert dice_key(2) == '2' and dice_key([3]) == '(3,)' and dice_key([1, 2, 3]) == '(1, 2, 3)'
