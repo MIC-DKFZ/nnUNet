@@ -451,9 +451,10 @@ def render_readme(dataset_meta: dict, hub_meta: dict, info: dict, repo_id: Optio
     out += ['## Use it', ''] + usage_lines(short, info['channel_names'], info['file_ending'])
     which = f'`{short}` runs the best model of this dataset on the hub'
     which += f'; `{repo_id}` in its place runs this repo.' if repo_id else '.'
+    tta = ', without test-time mirroring; `--tta` adds it (slightly better results, up to 8x slower)'
     out += [which + f' This repo runs `{default}` with '
             f'{"fold_all" if info["variants"][default]["has_fold_all"] else "the ensemble of folds 0-4"}'
-            f'{" and test-time mirroring" if info["variants"][default]["mirroring_axes"] else ""}.', '']
+            f'{tta if info["variants"][default]["mirroring_axes"] else ""}.', '']
     ext = hub_meta.get('external_trainer')
     if ext:
         out += ['## Trainer', '', 'This model needs a trainer that is not part of nnU-Net. Set it up yourself and '

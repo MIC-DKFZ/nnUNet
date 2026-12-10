@@ -84,23 +84,26 @@ with load('kits2019') as model:
 
 ### Speed and accuracy
 
-The defaults are the most accurate setting.
+By default a model runs one network, the one trained on all training cases (`fold all`) where it exists, without
+test-time mirroring. Test-time mirroring (`--tta`) improves the results slightly at up to eight times the compute.
+For the best results, run the ensemble of the five cross-validation networks with test-time mirroring:
+`--tta -f 0 1 2 3 4`.
 
 | option (CLI / `load(...)`) | effect |
 |---|---|
-| `--disable_tta` / `disable_tta=True` | no test-time mirroring: one forward pass per patch instead of up to eight. Several times faster, slightly less accurate |
+| `--tta` / `tta=True` | test-time mirroring: each patch is also predicted mirrored along the axes the model was trained with, up to eight forward passes per patch instead of one. Slightly more accurate, up to eight times slower. Models trained without mirroring ignore it |
 | `-step_size 0.7` / `step_size=0.7` | less overlap between sliding-window patches (default 0.5): fewer patches, faster, slightly less accurate at patch borders |
-| `-f 0 1 2 3 4` / `folds=(0, 1, 2, 3, 4)` | the ensemble of the five cross-validation networks instead of the network trained on all cases (the default where it exists): five times slower |
+| `-f 0 1 2 3 4` / `folds=(0, 1, 2, 3, 4)` | the ensemble of the five cross-validation networks instead of the network trained on all cases (the default where it exists): five times slower. Together with `--tta` the most accurate setting |
 | `--variant nnUNetPlans` / `variant='nnUNetPlans'` | another trained variant of the model, selected by any unique part of its name. `info` lists them |
 | `-device cpu` / `device='cpu'` (or `cuda`, `mps`) | the device. Default: a CUDA GPU if there is one, else Apple MPS, else the CPU |
 
 A model runs its network trained on all training cases (`fold all`) if there is one, otherwise the five
 cross-validation networks as an ensemble. `info` says which. The cross-validation Dice always comes from the five
-cross-validation networks, on cases they did not see during training.
+cross-validation networks with test-time mirroring, on cases they did not see during training.
 
 By default the hub runs nnU-Net's [streaming predictor](run-inference-streaming.md), which needs much less memory for
-many classes and large images. `--classic` uses `nnUNetPredictor` instead, which reproduces the uploaded
-cross-validation predictions bit for bit.
+many classes and large images. `--classic` uses `nnUNetPredictor` instead. With `--tta` and one fold (`-f 0`), it
+reproduces that fold's uploaded cross-validation predictions bit for bit.
 
 ## Offline use and pinned versions
 

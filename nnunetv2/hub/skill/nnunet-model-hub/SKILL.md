@@ -79,24 +79,26 @@ nnUNetv2_hub predict kits2019 -i input_folder -o output_folder
 
 ### Options: speed and accuracy
 
-The defaults are the most accurate setting. Change them when the user asks for speed, has many cases or little time,
-or has no GPU, and tell the user what you changed.
+The defaults are fast: one network (`fold all` where it exists) without test-time mirroring. When the user wants the
+best possible result and has the compute, add `--tta -f 0 1 2 3 4` (test-time mirroring with the 5-fold ensemble, up
+to 40x the compute). When the user asks for more speed, has many cases or no GPU, use the speed options below. Tell
+the user what you changed.
 
 | option (CLI / Python `load(...)`) | effect |
 |---|---|
-| `--disable_tta` / `disable_tta=True` | no test-time mirroring: 1 instead of up to 8 forward passes per patch. Several times faster, slightly less accurate |
+| `--tta` / `tta=True` | test-time mirroring: up to 8 forward passes per patch instead of 1. Slightly more accurate, up to 8x slower; models trained without mirroring ignore it |
 | `-step_size 0.7` or `0.8` / `step_size=0.8` | less overlap between the sliding-window patches (default 0.5): fewer patches, faster, slightly less accurate at patch borders |
-| `-f 0 1 2 3 4` / `folds=(0, 1, 2, 3, 4)` | ensemble of the 5 cross-validation networks instead of the one trained on all cases (`fold all`, the default where it exists): 5x slower, can be a little more robust |
+| `-f 0 1 2 3 4` / `folds=(0, 1, 2, 3, 4)` | ensemble of the 5 cross-validation networks instead of the one trained on all cases (`fold all`, the default where it exists): 5x slower, can be a little more robust. With `--tta` the most accurate setting |
 | `--variant nnUNetPlans` / `variant='nnUNetPlans'` | another trained variant of the same model, selected by any unique part of its name. `info` lists them with CV Dice, parameters and patch size; `info --variant X` shows that variant's per-label CV Dice. `nnUNetPlans` has the smallest network and is usually the fastest; ResEnc M and L share a larger network, L with larger patches |
 | `-device cpu` / `device='cpu'` (or `cuda`, `mps`) | the device; without one it takes a CUDA GPU if there is one, else Apple MPS, else the CPU (much slower: combine with the options above) |
 
-When speed matters, step by step: `--disable_tta` first, then add `-step_size 0.7` (or `0.8` for the most speed),
-then a smaller variant if it is still too slow. Small structures are affected most. If a fast result looks doubtful
-where it matters (an unclear boundary, an unexpected finding), rerun that case with the defaults before reporting.
+When speed matters, step by step: `-step_size 0.7` (or `0.8` for the most speed) first, then a smaller variant if
+it is still too slow. Small structures are affected most. If a result looks doubtful where it matters (an unclear
+boundary, an unexpected finding), rerun that case with `--tta -f 0 1 2 3 4` before reporting.
 
 A model runs the network trained on all training cases (`fold all`) if there is one, otherwise the 5
 cross-validation networks as an ensemble; `info` says which. The CV Dice always comes from the 5 cross-validation
-networks on cases they did not see. A few models were never cross-validated (only `fold all`): they have no CV Dice
+networks with test-time mirroring, on cases they did not see. A few models were never cross-validated (only `fold all`): they have no CV Dice
 (shown as n/a) and their card says so.
 
 From Python:
@@ -104,7 +106,7 @@ From Python:
 ```python
 from nnunetv2.hub import load
 
-with load('kits2019', disable_tta=True, step_size=0.8) as model:  # options as in the table, all optional
+with load('kits2019', tta=True, folds=(0, 1, 2, 3, 4)) as model:  # options as in the table, all optional
     seg = model.predict('image.nii.gz')                 # numpy array with the label values from `info`
     model.predict('image.nii.gz', output='seg.nii.gz')  # or write a file
     model.predict_batch(['a.nii.gz', 'b.nii.gz'], ['a_seg.nii.gz', 'b_seg.nii.gz'])  # many cases, overlapped

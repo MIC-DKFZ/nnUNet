@@ -13,8 +13,10 @@ Which model runs (resolve): a name is looked up as
 Community uploaders choose their nnU-Net dataset names freely, so only official ones are looked up.
 A dataset runs its best model (best cross-validation Dice) in that model's best variant. --variant takes any unique
 part of a variant name (`ResEncUNetL`).
-Default folds: fold_all if the variant has it, else the ensemble of folds 0-4. Test-time mirroring is used exactly
-when the model was trained with mirroring. With a revision, both come from the model_info.json of that commit.
+Default folds: fold_all if the variant has it, else the ensemble of folds 0-4 (with a revision, from the
+model_info.json of that commit). Test-time mirroring is off by default: tta=True (--tta) turns it on for models trained
+with mirroring, which improves results slightly at up to 8x the compute. The best results come from folds 0-4 with
+tta=True.
 
 Loading a hub model runs no code from the model repo: weights are read only from safetensors files, and the class
 names in plans.json are checked (check_network_classes) before anything they name is imported.
@@ -441,7 +443,7 @@ class HubModel:
     """
 
     def __init__(self, name: str, variant: Optional[str] = None, folds: Optional[Sequence[Union[int, str]]] = None,
-                 device: Optional[str] = None, disable_tta: bool = False, step_size: float = 0.5,
+                 device: Optional[str] = None, tta: bool = False, step_size: float = 0.5,
                  revision: Optional[str] = None, classic: bool = False, quiet: bool = True,
                  num_processes_preprocessing: int = 3, num_processes_export: int = 3,
                  registry: str = DEFAULT_REGISTRY):
@@ -454,7 +456,10 @@ class HubModel:
             print(f'WARNING: {self.record["repo_id"]} runs a trainer that is not part of nnU-Net, from your own setup '
                   f'(nnUNet_extTrainer). Running non-official code is at your own risk.', file=sys.stderr)
         self.folds = tuple(folds) if folds else default_folds(self.record, self.variant)
-        self.tta = bool(self.record['variants'][self.variant]['mirroring_axes']) and not disable_tta
+        self.tta = bool(self.record['variants'][self.variant]['mirroring_axes']) and tta
+        if tta and not self.tta:
+            print(f'NOTE: {self.variant} was trained without mirroring, so it runs without test-time mirroring.',
+                  file=sys.stderr)
         self.step_size = step_size
         self.revision = self.record['revision']
         self.file_ending = self.dataset['file_ending']
@@ -684,7 +689,7 @@ def load(name: str, **kwargs) -> HubModel:
 
 
 def predict(name: str, inputs: Union[str, Sequence[str]], output: str, variant: Optional[str] = None,
-            folds: Optional[Sequence[Union[int, str]]] = None, disable_tta: bool = False, step_size: float = 0.5,
+            folds: Optional[Sequence[Union[int, str]]] = None, tta: bool = False, step_size: float = 0.5,
             revision: Optional[str] = None, device: Optional[str] = None, save_probabilities: bool = False,
             classic: bool = False, num_processes_preprocessing: int = 3, num_processes_segmentation_export: int = 3,
             registry: str = DEFAULT_REGISTRY) -> dict:
@@ -694,7 +699,7 @@ def predict(name: str, inputs: Union[str, Sequence[str]], output: str, variant: 
     dataset = index['datasets'][resolve(index, name, variant)[0]['dataset']]
     cases, truncs, single_output = plan_cases([inputs] if isinstance(inputs, str) else inputs, output,
                                               len(dataset['channel_names']), dataset['file_ending'])
-    with HubModel(name, variant=variant, folds=folds, device=device, disable_tta=disable_tta, step_size=step_size,
+    with HubModel(name, variant=variant, folds=folds, device=device, tta=tta, step_size=step_size,
                   revision=revision, classic=classic, num_processes_preprocessing=num_processes_preprocessing,
                   num_processes_export=num_processes_segmentation_export, registry=registry) as model:
         print(model.describe(), file=sys.stderr)

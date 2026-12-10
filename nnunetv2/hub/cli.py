@@ -111,7 +111,7 @@ def _folds(values):
 def _predict(args):
     from nnunetv2.hub.client import predict
     predict(args.name, args.i, args.o, variant=args.variant, folds=_folds(args.f),
-            disable_tta=args.disable_tta, step_size=args.step_size, revision=args.revision, device=args.device,
+            tta=args.tta, step_size=args.step_size, revision=args.revision, device=args.device,
             save_probabilities=args.save_probabilities, classic=args.classic, num_processes_preprocessing=args.npp,
             num_processes_segmentation_export=args.nps, registry=args.registry)
 
@@ -300,15 +300,18 @@ def main():
     pr.add_argument('-o', required=True, help='a file name (one case) or a folder')
     pr.add_argument('--variant', default=None, help='any unique part of a variant name, e.g. ResEncUNetL')
     pr.add_argument('-f', nargs='+', default=None, help='folds, overrides the default (fold_all, else 0-4)')
-    pr.add_argument('--disable_tta', action='store_true', help='no test-time mirroring (faster)')
+    pr.add_argument('--tta', action='store_true',
+                    help='test-time mirroring: up to 8 forward passes per patch instead of 1. Slightly better '
+                         'results, up to 8x slower. Best results: --tta -f 0 1 2 3 4')
     pr.add_argument('-step_size', type=float, default=0.5)
     pr.add_argument('--revision', default=None, help='model commit to use instead of the registered one')
     pr.add_argument('-device', default=None, help='cuda, cpu or mps. Default: cuda if available, else mps, else cpu')
     pr.add_argument('--save_probabilities', action='store_true',
                     help='also write the probabilities (.b2nd with the streaming predictor, .npz with --classic)')
     pr.add_argument('--classic', action='store_true',
-                    help='use nnUNetPredictor instead of the streaming predictor. Reproduces the uploaded '
-                         'cross-validation predictions bit for bit; needs more memory for many classes / large images')
+                    help='use nnUNetPredictor instead of the streaming predictor. With --tta and -f FOLD it '
+                         'reproduces that fold\'s uploaded cross-validation predictions bit for bit; needs more '
+                         'memory for many classes / large images')
     pr.add_argument('-npp', type=int, default=3, help='processes for preprocessing')
     pr.add_argument('-nps', type=int, default=3, help='processes for segmentation export')
     pr.add_argument('--registry', default=DEFAULT_REGISTRY)

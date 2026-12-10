@@ -487,6 +487,8 @@ def test_cards_without_cross_validation():
                                            'variant_notes': {w: 'ResEnc L network, larger patch.'}}, info)
     assert f'| `{w}` | ResEnc, custom plans `myPlans` | 192 x 192 x 192 | 1.5 x 1.5 x 1.5 | 102 M | axes 0, 1, 2 |' in card
     assert f'- `{w}` uses custom plans (`myPlans`, planner `myPlanner`, batch size 16): ResEnc L network, larger patch.' in card
+    card = md.render_readme(dataset_meta, {'weights_license': 'CC-BY-NC-4.0'}, dict(info, default_variant=w))
+    assert f'runs `{w}` with fold_all, without test-time mirroring; `--tta` adds it' in card  # TTA is opt-in
     del info['variants'][w]
     ds = {'short_name': 'release-x', 'description': 'd', 'source': {'name': 'X', 'url': 'https://x.org'},
           'license': 'CC-BY-NC-4.0', 'license_per_source': {}, 'data_changes': 'none', 'obligations': [],
