@@ -95,9 +95,15 @@ The dates are the dates of the release tags.
   results are identical, except in the in-plane step of the torch path's separate-z resampling, where a voxel at a
   near tie between two labels can in rare cases get the other label. Image resampling along the anisotropic axis needs less memory, which makes preprocessing
   with many processes much faster.
-- **Image resampling is 3-4x faster** on large images (order 3, the default for images in preprocessing and for test
-  images at inference). It computes the same cubic spline one axis at a time, and the results are bit-identical to
-  before.
+- **Image resampling is about 4x faster** on large images (order 3, the default for images in preprocessing and for
+  test images at inference): a 1059 x 512 x 512 CT resampled to 0.78 mm takes 8.7 s instead of 33 s. It computes the
+  same cubic spline one axis at a time, and the results are bit-identical to before.
+- **Predicting a single case starts the GPU sooner.** The streaming predictor preprocesses a single case with several
+  CPU threads (`num_threads` of `resample_data_or_seg_to_shape`), and `nnUNetv2_hub predict` reads and preprocesses
+  the image while the network is built (`preprocess_single_case_in_background`,
+  `predict_single_case_streaming(..., preprocessed=...)`). On that CT with `nnUNetv2_hub predict kits2019` the GPU
+  waited 1.6 s instead of 12.6 s for the image, and the whole command took 21.5 s instead of 32 s, with an identical
+  segmentation.
 - **Training patch placement.** Foreground patches now stay inside the case at the upper border too, as they already
   did at the lower border. For cases that are small compared to the patch, half of the samples can now move the patch
   by at least half its size along every axis. In 5-fold cross-validation this improved foreground Dice on ACDC and
