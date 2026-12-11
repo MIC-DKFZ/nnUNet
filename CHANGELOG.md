@@ -104,6 +104,9 @@ The dates are the dates of the release tags.
   `predict_single_case_streaming(..., preprocessed=...)`). On that CT with `nnUNetv2_hub predict kits2019` the GPU
   waited 1.6 s instead of 12.6 s for the image, and the whole command took 21.5 s instead of 32 s, with an identical
   segmentation.
+- **Loading a model for inference skips the random weight initialization** when the trainer builds the default network
+  (its `build_network_architecture` is nnUNetTrainer's): the checkpoint replaces those weights anyway. About 0.9 s less
+  per model load for a ResEnc L.
 - **Training patch placement.** Foreground patches now stay inside the case at the upper border too, as they already
   did at the lower border. For cases that are small compared to the patch, half of the samples can now move the patch
   by at least half its size along every axis. In 5-fold cross-validation this improved foreground Dice on ACDC and

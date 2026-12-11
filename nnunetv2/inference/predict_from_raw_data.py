@@ -113,7 +113,18 @@ class nnUNetPredictor(object):
         trainer_class = recursive_find_trainer_class_by_name(trainer_name)
         num_output_channels = plans_manager.get_label_manager(dataset_json).num_segmentation_heads
         sig = inspect.signature(trainer_class.build_network_architecture)
-        if 'plans_manager' in sig.parameters:
+        from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer  # imported with trainer_class anyway
+        if trainer_class.build_network_architecture is nnUNetTrainer.build_network_architecture:
+            # the trainer builds the plans' network as nnUNetTrainer does; without its random (He) initialization,
+            # which the checkpoint's weights replace below (~0.9 s for a ResEnc L). initialize only sets weights
+            # that are in the checkpoint. Trainers with their own build_network_architecture keep it.
+            from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
+            network = get_network_from_plans(configuration_manager.network_arch_class_name,
+                                             configuration_manager.network_arch_init_kwargs,
+                                             configuration_manager.network_arch_init_kwargs_req_import,
+                                             num_input_channels, num_output_channels, allow_init=False,
+                                             deep_supervision=False)
+        elif 'plans_manager' in sig.parameters:
             network = trainer_class.build_network_architecture(
                 plans_manager, configuration_manager,
                 num_input_channels, num_output_channels,
