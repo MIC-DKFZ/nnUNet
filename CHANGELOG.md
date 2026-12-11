@@ -95,6 +95,9 @@ The dates are the dates of the release tags.
   results are identical, except in the in-plane step of the torch path's separate-z resampling, where a voxel at a
   near tie between two labels can in rare cases get the other label. Image resampling along the anisotropic axis needs less memory, which makes preprocessing
   with many processes much faster.
+- **Image resampling is 3-4x faster** on large images (order 3, the default for images in preprocessing and for test
+  images at inference). It computes the same cubic spline one axis at a time, and the results are bit-identical to
+  before.
 - **Training patch placement.** Foreground patches now stay inside the case at the upper border too, as they already
   did at the lower border. For cases that are small compared to the patch, half of the samples can now move the patch
   by at least half its size along every axis. In 5-fold cross-validation this improved foreground Dice on ACDC and
