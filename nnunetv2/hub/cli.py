@@ -92,7 +92,102 @@ def _search(args):
     _print([{k: v for k, v in r.items() if k != 'description'} for r in rows], args.json, search_table(rows, bold))
 
 
+def info_text(record: dict, variant: str, ds: dict, folds: list, cite: list, dice: dict, bold: bool = False,
+              width: int = 100) -> str:
+    """
+    `nnUNetv2_hub info` for people: sections with aligned fields, a label table and one block per variant, wrapped
+    to `width` and never inside a word, so URLs stay whole. The layout adds only ASCII. Scripts use --json, which
+    carries the same and more.
+    """
+    import textwrap
+
+    def b(s):
+        return f'\033[1m{s}\033[0m' if bold else s
+
+    def wrap(text, first='', rest=None, strong=0):
+        """
+        text after the prefix `first`, wrapped to width with the prefix `rest` (default: as wide as `first`), never
+        inside a word (URLs stay whole); the first `strong` characters of text in bold.
+        """
+        rest = ' ' * len(first) if rest is None else rest
+        text = '' if text is None else str(text)
+        lines = textwrap.wrap(text, width, initial_indent=first, subsequent_indent=rest, break_long_words=False,
+                              break_on_hyphens=False) or [first.rstrip()]
+        n = min(strong, len(lines[0]) - len(first))
+        if bold and n > 0:
+            lines[0] = first + b(lines[0][len(first):len(first) + n]) + lines[0][len(first) + n:]
+        return '\n'.join(lines)
+
+    def field(key, value):
+        return wrap(value, f'  {key:10s}  ')
+
+    def heading(title, hint=''):
+        return wrap(f'{title}  {hint}' if hint else title, '', '  ', strong=len(title))
+
+    def shape(x):
+        return ' x '.join(str(i) for i in x)
+
+    def items(parts, indent):
+        """parts joined by ', ', wrapped between parts; inside a part only if it alone is wider than the line."""
+        chunks = [p + (',' if i < len(parts) - 1 else '') for i, p in enumerate(parts)]
+        return wrap(' '.join(c.replace(' ', '\x00') if len(c) <= width - indent else c for c in chunks),
+                    ' ' * indent).replace('\x00', ' ')
+
+    def dice_cell(value):  # None: no CV Dice for this label; NaN: the label occurs in no reference case
+        return '' if value is None else 'n/a' if value != value else f'{value:.2f}'
+
+    source = (ds.get('source') or {}).get('name', '')
+    out = [wrap(f'{record["repo_id"]}  @{record["revision"][:8]}  ({record["tier"]})', '', '  ',
+                strong=len(record['repo_id'])), '',
+           heading('Dataset'),
+           field('name', ds['short_name'] + (f'  ({source})' if source else '')),
+           field('trained as', record['nnunet_dataset']),
+           field('about', ds.get('description')), '',
+           heading('Input'),
+           field('channels', ', '.join(f'{i}: {c}' for i, c in enumerate(ds['channel_names'].values())) +
+                 '  (in this order)'),
+           field('file type', ds['file_ending']), '']
+
+    labels = sorted((ds.get('label_values') or {}).items(), key=lambda kv: kv[1])
+    out += [heading('Labels', '(value in the output, CV Dice of the selected variant)'), '  value  CV Dice  name']
+    out += [wrap((ds.get('labels') or {}).get(k, k), f'  {v:>5}  {dice_cell(dice.get(k)):>7}  ') for k, v in labels]
+
+    out += ['', heading('License'), field('data', ds.get('license')), field('weights', record['weights_license'])]
+    out += [field('obligation', o) for o in ds.get('obligations') or []]
+    if ds.get('acknowledgement'):
+        out.append(field('required', f'acknowledgement: {ds["acknowledgement"]}'))
+    if record['needs_external_trainer']:
+        ext = record.get('external_trainer') or {}
+        out += ['', heading('Needs an external trainer', '(not part of nnU-Net, you set it up yourself)')]
+        out += [field('code', ext['url']), field('commit', ext['commit']), field('setup', ext['instructions'])] \
+            if ext else [wrap('see the model card', '  ')]
+
+    cross_validated = record.get('cross_validation', True)
+    out += ['', heading('Variants', f'(* = runs by default, folds {",".join(folds)})')]
+    if folds == ['all']:
+        out.append(wrap('fold all: one network trained on all training cases; ' +
+                        ('the CV Dice comes from the 5 cross-validation folds' if cross_validated else
+                         'this model has no cross-validation and no CV Dice'), '  '))
+    name_width = max((len(v) for v in record['variants']), default=0)
+    for v, d in sorted(record['variants'].items(), key=lambda x: -(x[1]['cv_dice'] or 0)):
+        half = d.get('weights_half_precision')
+        details = ([d['network']] if d.get('network') else []) + \
+            [f'{d["num_parameters"] / 1e6:.0f} M params', f'patch {shape(d["patch_size"])}',
+             f'spacing {shape(d["spacing"])}', f'mirroring {"yes" if d["mirroring_axes"] else "no"}',
+             f'fold all {"yes" if d["has_fold_all"] else "no"}'] + \
+            ([] if half is None else ['fp16 weights (conv/linear)' if half else 'fp32 weights']) + \
+            ([f'network built by {d["inference_trainer"]}'] if d.get('inference_trainer') else [])
+        out += [wrap(f'{v.ljust(name_width)}  CV Dice {cv_dice_text(d["cv_dice"])}',
+                     f'  {"*" if v == variant else " "} ', '      ', strong=len(v) if v == variant else 0),
+                items(details, 6)]
+
+    out += ['', heading('Cite', '(prediction adds the streaming inference paper when it uses that predictor)')]
+    out += [wrap(c, '  - ', '    ') for c in cite]
+    return '\n'.join(out)
+
+
 def _info(args):
+    import shutil
     from nnunetv2.hub.client import citations, default_folds, label_dice, load_index, resolve
     index = load_index(args.registry)
     record, variant = resolve(index, args.name, args.variant)
@@ -101,43 +196,9 @@ def _info(args):
     cite = citations(record, ds, streaming=False)
     out = {'model': record, 'selected_variant': variant, 'default_folds': folds, 'dataset': ds, 'citation': cite}
     dice = label_dice(ds, record['variants'][variant])
-    labels = sorted((ds.get('label_values') or {}).items(), key=lambda kv: kv[1])
-    text = [f'{record["repo_id"]}@{record["revision"][:8]} ({record["tier"]}), dataset {ds["short_name"]} '
-            f'({ds["source"].get("name", "")}; trained as {record["nnunet_dataset"]})',
-            f'  {ds["description"]}',
-            f'  input channels (in this order): {", ".join(ds["channel_names"].values())}; file ending '
-            f'{ds["file_ending"]}',
-            '  labels (value in the output: name, CV Dice of this variant): ' + ', '.join(
-                f'{v}: {ds["labels"].get(k, k)}' + (f' ({dice[k]:.2f})' if dice.get(k) is not None else '')
-                for k, v in labels),
-            f'  data license {ds["license"]}, weights license {record["weights_license"]}']
-    text += [f'  obligation: {o}' for o in ds.get('obligations') or []]
-    if ds.get('acknowledgement'):
-        text.append(f'  acknowledgement required: {ds["acknowledgement"]}')
-    if record['needs_external_trainer']:
-        ext = record.get('external_trainer') or {}
-        text.append('  needs an external trainer (not part of nnU-Net, you set it up yourself): ' +
-                    (f'{ext["url"]} at commit {ext["commit"]}; {ext["instructions"]}' if ext else 'see the model card'))
-    cross_validated = record.get('cross_validation', True)
-    text.append(f'  runs {variant} with folds {",".join(folds)}' +
-                ('' if folds != ['all'] else
-                 ' (fold all: one network trained on all training cases; the CV Dice comes from the 5 '
-                 'cross-validation folds)' if cross_validated else
-                 ' (fold all: one network trained on all training cases; this model has no cross-validation and no '
-                 'CV Dice)'))
-    for v, d in sorted(record['variants'].items(), key=lambda x: -(x[1]['cv_dice'] or 0)):
-        half = d.get('weights_half_precision')
-        text.append(f'    {v}: CV Dice {cv_dice_text(d["cv_dice"])}, ' +
-                    (f'{d["network"]}, ' if d.get('network') else '') +
-                    f'{d["num_parameters"] / 1e6:.0f} M parameters, '
-                    f'patch {d["patch_size"]}, spacing {d["spacing"]}, '
-                    f'mirroring {"yes" if d["mirroring_axes"] else "no"}, '
-                    f'fold_all {"yes" if d["has_fold_all"] else "no"}' +
-                    ('' if half is None else f', weights {"fp16 (conv/linear)" if half else "fp32"}') +
-                    (f', network built by {d["inference_trainer"]}' if d.get('inference_trainer') else ''))
-    text.append('  cite (prediction adds the streaming inference paper when it uses that predictor):')
-    text += [f'    - {c}' for c in cite]
-    _print(out, args.json, '\n'.join(text))
+    bold = sys.stdout.isatty() and not os.environ.get('NO_COLOR')
+    width = max(min(shutil.get_terminal_size((100, 24)).columns, 100) - 1, 40)
+    _print(out, args.json, info_text(record, variant, ds, folds, cite, dice, bold, width))
 
 
 def _folds(values):

@@ -421,6 +421,45 @@ def test_search_order_matched_labels_and_table():
     assert bold[1].replace('\033[1m', '').replace('\033[0m', '') == table[1]
 
 
+def test_info_text_sections_labels_variants_and_wrapping():
+    import re
+    from nnunetv2.hub.cli import info_text
+    url = 'https://doi.org/10.1000/' + 'x' * 80  # longer than the line: must stay whole
+    ds = {'short_name': 'kid', 'source': {'name': 'KID challenge'}, 'description': 'Abdominal CT. ' * 20,
+          'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz', 'license': 'CC-BY-4.0',
+          'labels': {'kidney': 'kidney', 'tumor': 'kidney tumor', 'rare': 'rare thing'},
+          'label_values': {'tumor': 2, 'kidney': 1, 'rare': 3}, 'acknowledgement': 'Data from KID.'}
+    variant = {'cv_dice': .91, 'num_parameters': 31e6, 'patch_size': [128, 128, 128], 'spacing': [1.0, 0.8, 0.8],
+               'mirroring_axes': [0, 1, 2], 'has_fold_all': True, 'weights_half_precision': True}
+    record = {'repo_id': 'org/kid', 'revision': '0123456789abcdef', 'tier': 'official', 'nnunet_dataset': 'Dataset1_K',
+              'weights_license': 'CC-BY-NC-4.0', 'needs_external_trainer': False,
+              'variants': {'small': variant, 'large': dict(variant, cv_dice=.93, num_parameters=102e6)}}
+    dice = {'kidney': .97, 'tumor': .85, 'rare': float('nan')}  # NaN: the label occurs in no reference case
+    text = info_text(record, 'small', ds, ['all'], [f'Someone (2020). A paper. {url}'], dice, width=79)
+    lines = text.splitlines()
+    assert lines[0] == 'org/kid  @01234567  (official)'
+    assert [l.split()[0] for l in lines[1:] if l and not l.startswith(' ')] == [
+        'Dataset', 'Input', 'Labels', 'License', 'Variants', 'Cite']
+    assert 'Variants  (* = runs by default, folds all)' in lines
+    assert '  channels    0: CT  (in this order)' in lines and '  required    acknowledgement: Data from KID.' in lines
+    rows = lines[lines.index('  value  CV Dice  name') + 1:][:3]  # sorted by output value, NaN shown as n/a
+    assert [r.split() for r in rows] == [['1', '0.97', 'kidney'], ['2', '0.85', 'kidney', 'tumor'],
+                                         ['3', 'n/a', 'rare', 'thing']]
+    assert re.search(r'^    large\s+CV Dice 0\.9300$', text, re.M)  # best variant first, the selected one marked
+    assert re.search(r'^  \* small\s+CV Dice 0\.9100$', text, re.M)
+    assert '31 M params, patch 128 x 128 x 128, spacing 1.0 x 0.8 x 0.8' in text
+    assert url in text and all(len(l) <= 79 for l in lines if url not in l)
+    bold = info_text(record, 'small', ds, ['all'], [url], dice, bold=True, width=79)
+    assert bold.startswith('\033[1morg/kid\033[0m  @') and '\033[1msmall\033[0m' in bold
+    assert re.sub(r'\033\[[01]m', '', bold) == info_text(record, 'small', ds, ['all'], [url], dice, width=79)
+    # optional fields may be missing; a five-fold ensemble gets no fold-all note
+    for k in ('description', 'source', 'acknowledgement'):
+        ds.pop(k)
+    text = info_text(record, 'small', ds, ['0', '1', '2', '3', '4'], [], {}, width=40)
+    assert '  about' in text.splitlines() and 'fold all: one network' not in text
+    assert 'folds 0,1,2,3,4)' in ' '.join(text.split())
+
+
 def test_forwarding_tqdm_counts_bytes_once():
     from nnunetv2.hub.client import _forwarding_tqdm
 
