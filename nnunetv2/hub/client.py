@@ -86,6 +86,15 @@ def modality(channel_names: Sequence[str]) -> str:
     return '+'.join(sorted(kinds))
 
 
+def dataset_modality(dataset: dict) -> str:
+    """The modalities of a dataset's inputs, joined with + (CT+MRI): from its imaging_modality (what each channel
+    actually is) when the registry has it, otherwise guessed from the channel names with modality()."""
+    recorded = dataset.get('imaging_modality')
+    if recorded:
+        return '+'.join(sorted({m for v in recorded.values() for m in (v if isinstance(v, list) else [v])}))
+    return modality(list((dataset.get('channel_names') or {}).values()))
+
+
 def dice_key(definition) -> str:
     """How nnU-Net's summary.json names a label (2 -> "2") or a region of several labels ([1, 2, 3] -> "(1, 2, 3)")."""
     return str(tuple(definition)) if isinstance(definition, (list, tuple)) else str(definition)
@@ -124,7 +133,7 @@ def _rows(index: dict) -> List[dict]:
         dice = label_dice(ds, (m.get('variants') or {}).get(m['best_variant']))
         rows.append({
             'model': m['repo_id'], 'dataset': m['dataset'], 'short_name': ds.get('short_name'), 'tier': m['tier'],
-            'modality': modality(channels),
+            'modality': dataset_modality(ds),
             'labels': list(ds['labels'].values()), 'channels': channels,
             'cv_dice': m['cv_dice'], 'best_variant': m['best_variant'],
             'weights_license': m['weights_license'], 'data_license': ds['license'],
@@ -143,7 +152,7 @@ def search(index: dict, text: Optional[str] = None, label: Optional[str] = None,
     """
     Models matching every given filter. text: words that must all occur, as the start of a word, in the short name,
     the name of the source, the description, label or channel names ("ct" finds CT and CTA, not "contrast").
-    label / channel / license: substring, case-insensitive. modality: CT, MRI, PET or other (see modality()).
+    label / channel / license: substring, case-insensitive. modality: CT, MRI, PET, ... (see dataset_modality()).
     commercial: only weights licenses without NC (a hint, not legal advice).
 
     Every result has matched_labels: the labels that match `label` (or a word of `text`), each with its value in the

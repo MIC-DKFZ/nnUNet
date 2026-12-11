@@ -375,7 +375,8 @@ def main():
     s.add_argument('text', nargs='*', help='words that must occur (as the start of a word) in the dataset name, '
                                            'description, labels or channels, e.g. liver tumor CT')
     s.add_argument('--label', default=None)
-    s.add_argument('--modality', default=None, help='CT, MRI, PET or other (derived from the input channels)')
+    s.add_argument('--modality', default=None, help='CT, MRI, PET, US, X-ray, micro-CT, EM, ... (what the inputs '
+                   'actually are; for datasets without that record, guessed from the channel names)')
     s.add_argument('--channel', default=None, help='input channel name as the model calls it, e.g. CT, T1, FLAIR, ADC')
     s.add_argument('--license', default=None, help='substring of the weights license, e.g. CC-BY-SA')
     s.add_argument('--commercial', action='store_true', help='only weights licenses without NC')

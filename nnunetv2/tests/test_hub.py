@@ -119,14 +119,27 @@ def test_weights_license_default(data_license, per_source, expected):
 def test_templates_and_validation():
     dataset_json = {'labels': {'background': 0, 'PZ': 1, 'transition_zone': 2, 'ignore': 3},
                     'license': 'CC-BY-SA-4.0', 'description': 'prostate MRI', 'reference': ['https://x.org'],
-                    'name': 'Prostate', 'file_ending': '.nii.gz'}
+                    'name': 'Prostate', 'file_ending': '.nii.gz', 'channel_names': {'0': 'T2', '1': 'ADC'}}
     meta = yaml.safe_load(md.dataset_template('Dataset005_Prostate', dataset_json, None))
     assert meta['labels'] == {'PZ': 'TODO', 'transition_zone': 'transition zone'}  # ignore label left out
+    assert meta['imaging_modality'] == {'0': 'TODO', '1': 'TODO'}  # not guessed from the channel names
     problems = md.validate_dataset_meta(meta, 'Dataset005_Prostate', dataset_json)
     assert any('labels.PZ' in p for p in problems) and any('data_changes' in p for p in problems)
+    assert any('imaging_modality.0' in p for p in problems)
     meta['labels']['PZ'] = 'peripheral zone'
     meta['data_changes'] = 'none'
+    meta['imaging_modality'] = {'0': 'MRI', '1': 'MRI'}
     assert md.validate_dataset_meta(meta, 'Dataset005_Prostate', dataset_json) == []
+    for bad in ({'0': 'T2', '1': 'MRI'}, {'0': 'MRI'}, {'0': 'MRI', '1': []}, None):
+        meta['imaging_modality'] = bad
+        assert any('imaging_modality' in p for p in md.validate_dataset_meta(meta, 'Dataset005_Prostate', dataset_json))
+    # pre-filled from the raw dataset.json's imaging_modality (a list where the modality varies per case)
+    raw = dict(dataset_json, imaging_modality={'0': ['CT', 'MRI'], '1': 'MRI'})
+    meta = yaml.safe_load(md.dataset_template('Dataset005_Prostate', dataset_json, raw))
+    assert meta['imaging_modality'] == {'0': ['CT', 'MRI'], '1': 'MRI'}
+    raw['imaging_modality'] = {'0': 'MRI T2w (free text)', '1': 'MRI'}  # not the vocabulary: asked, not copied
+    assert yaml.safe_load(md.dataset_template('Dataset005_Prostate', dataset_json, raw))['imaging_modality'] == \
+        {'0': 'TODO', '1': 'TODO'}
 
     hub = yaml.safe_load(md.hub_template('Dataset005_Prostate', 'CC-BY-SA-4.0', False, ['tr__nnUNetPlans__3d_fullres']))
     assert hub['weights_license'] == 'CC-BY-SA-4.0'
@@ -358,6 +371,15 @@ def test_skill(tmp_path, monkeypatch):
     monkeypatch.setattr('builtins.input', lambda *a: (_ for _ in ()).throw(EOFError))
     with pytest.raises(SystemExit, match='name the agents'):
         cli._skill(argparse.Namespace(install=[], dir=None))
+
+
+def test_dataset_modality_prefers_the_recorded_imaging_modality():
+    from nnunetv2.hub.client import dataset_modality
+    assert dataset_modality({'channel_names': {'0': 'nonCT'}, 'imaging_modality': {'0': ['CT', 'MRI']}}) == 'CT+MRI'
+    assert dataset_modality({'channel_names': {'0': 'CT', '1': 'PT'}, 'imaging_modality': {'0': 'CT', '1': 'PET'}}) \
+        == 'CT+PET'
+    assert dataset_modality({'channel_names': {'0': 'nonCT'}}) == 'other'  # not recorded: guessed from the names
+    assert dataset_modality({'channel_names': {'0': 'nonCT'}, 'imaging_modality': None}) == 'other'
 
 
 def test_search_modality_and_words():

@@ -45,6 +45,27 @@ def custom_plans_variants(variants: Sequence[str]) -> List[str]:
 # a dataset's identity on the hub and what users type (`nnUNetv2_hub predict kits2019 ...`): lowercase words of
 # letters and digits joined by single hyphens, at most 40 characters. Checked by package and by register
 SHORT_NAME_RE = re.compile(r'(?=.{1,40}$)[a-z0-9]+(-[a-z0-9]+)*')
+# What an input channel actually is (dataset.json imaging_modality). channel_names only declares how nnU-Net normalizes
+# a channel (CT, nonCT, noNorm, zscore, ...), which is not always the modality.
+IMAGING_MODALITIES = ('CT', 'MRI', 'PET', 'SPECT', 'US', 'X-ray', 'micro-CT', 'light microscopy', 'EM', 'photo',
+                      'derived', 'unknown')
+
+
+def imaging_modality_problems(value, channel_keys: Sequence[str]) -> List[str]:
+    """What is wrong with an imaging_modality entry: one value of IMAGING_MODALITIES (or a list of them, when the
+    modality varies per case) for every channel key, and nothing else."""
+    if not isinstance(value, dict):
+        return ['imaging_modality must map every channel (as in channel_names) to its modality']
+    problems = []
+    keys = [str(k) for k in channel_keys]
+    if sorted(map(str, value)) != sorted(keys):
+        problems.append(f'imaging_modality needs exactly the channels {keys}, has {sorted(map(str, value))}')
+    for k, v in value.items():
+        vals = v if isinstance(v, list) else [v]
+        if not vals or any(x not in IMAGING_MODALITIES for x in vals):
+            problems.append(f'imaging_modality of channel {k} is {v!r}; use one of {", ".join(IMAGING_MODALITIES)} '
+                            f'(or a list of them if it varies per case)')
+    return problems
 
 # HF accepts these license ids in a model card; anything else is shown as license: other + license_name
 HF_LICENSES = ('cc0-1.0', 'cc-by-2.0', 'cc-by-2.5', 'cc-by-3.0', 'cc-by-4.0', 'cc-by-sa-3.0', 'cc-by-sa-4.0',
@@ -157,6 +178,21 @@ def dataset_template(dataset_name: str, training_dataset_json: dict, raw_dataset
         '# Optional: a note shown next to the cross-validation results, e.g. how they compare with the numbers of a',
         '# challenge or paper that uses another metric. null if not needed.',
         'results_note: null',
+        '# What each input channel actually is: ' + ', '.join(IMAGING_MODALITIES) + '; a list if it varies per',
+        '# case ([CT, MRI]). channel_names in dataset.json only declares the normalization (nonCT, noNorm, ...).',
+        'imaging_modality:',
+    ]
+    channels = training_dataset_json.get('channel_names') or {}
+    raw_im = raw.get('imaging_modality')
+    raw_im = raw_im if isinstance(raw_im, dict) and not imaging_modality_problems(raw_im, list(channels)) else {}
+    for k, name in channels.items():
+        v = raw_im.get(str(k), raw_im.get(k))
+        if v is None:
+            lines.append(f'  {_q(str(k))}: {TODO}  # channel name: {name}')
+        else:
+            lines.append(f'  {_q(str(k))}: {_q(v) if not isinstance(v, list) else "[" + ", ".join(_q(x) for x in v) + "]"}'
+                         f'  # channel name: {name}')
+    lines += [
         '# A readable name for every label, keyed by its name in dataset.json. Spell out abbreviations.',
         'labels:',
     ]
@@ -247,6 +283,11 @@ def validate_dataset_meta(meta: dict, dataset_name: str, training_dataset_json: 
         problems.append("dataset.yaml: preview_flip must be null, 'vertical' or 'horizontal'")
     if meta.get('results_note') is not None and not isinstance(meta['results_note'], str):
         problems.append('dataset.yaml: results_note must be text or null')
+    if meta.get('imaging_modality') is None:
+        problems.append('dataset.yaml: imaging_modality is required (what each input channel actually is)')
+    else:
+        problems += [f'dataset.yaml: {p}' for p in
+                     imaging_modality_problems(meta['imaging_modality'], list(training_dataset_json.get('channel_names') or {}))]
     return problems
 
 

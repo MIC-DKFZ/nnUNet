@@ -116,6 +116,8 @@ def build_index(entries: List[dict], dataset_metas: Dict[str, dict], token=None)
             # region-based: the training labels each region covers, as in dataset.json (they name its CV Dice entry)
             'regions': dict(label_entries(info)) if info.get('regions_class_order') else None,
             'channel_names': info.get('channel_names'), 'file_ending': info.get('file_ending'),
+            # what each channel actually is (channel_names only declares the normalization); None: not recorded
+            'imaging_modality': meta.get('imaging_modality'),
             'num_training_cases': info.get('num_training_cases'),
             'models': [m['repo_id'] for m in ranked],
         }
