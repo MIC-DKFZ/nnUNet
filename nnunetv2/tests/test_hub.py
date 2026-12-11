@@ -634,6 +634,12 @@ def test_cards_without_cross_validation():
     assert '| 0.9000 |' in dcard and CV_DICE_DEFINITION in dcard
 
 
+def test_card_dims():
+    from nnunetv2.hub.metadata import _dims  # spacings with 4 significant digits, patch sizes as integers
+    assert _dims([2.9999985456466676, 0.9583333134651184, 0.8]) == '3 x 0.9583 x 0.8'
+    assert _dims([96, 224, 224]) == '96 x 224 x 224' and _dims(None) == '?'
+
+
 def test_register_without_cross_validation(monkeypatch):
     import json
     from nnunetv2.hub import registry as reg

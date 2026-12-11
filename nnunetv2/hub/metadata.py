@@ -393,8 +393,9 @@ def preview_allowed(dataset_meta: dict) -> Tuple[bool, str]:
     return True, 'the data license allows sharing adapted material with attribution'
 
 
-def _dims(values, digits: int = 3) -> str:
-    return ' x '.join(f'{round(float(v), digits):g}' for v in values) if values else '?'
+def _dims(values, digits: int = 4) -> str:
+    """'a x b x c': integers (patch sizes) as they are, floats (spacings) with `digits` significant digits."""
+    return ' x '.join(str(v) if isinstance(v, int) else f'{float(v):.{digits}g}' for v in values) if values else '?'
 
 
 def network_label(variant_info: dict) -> str:
