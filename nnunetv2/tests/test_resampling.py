@@ -340,11 +340,43 @@ class TestOrder3Separable(unittest.TestCase):
             recomputed.append(len(values))
             return values
         with mock.patch.object(sr, 'TOLERANCE', 2.0 ** -10), mock.patch.object(sr, '_scipy_sum', counting), \
-                mock.patch.object(sr, 'CHUNK_BYTES', 1 << 14):  # several chunks
+                mock.patch.object(sr, 'CHUNK_BYTES', 1 << 14), mock.patch.object(sr, 'MIN_CHUNK_BYTES', 1 << 14):
             got = sr.resize_order3(image, (17, 9, 30))
         self.assertGreater(sum(recomputed), expected.size // 2)
         self.assertGreater(len(recomputed), 1)
         np.testing.assert_array_equal(got, expected)
+
+    def test_threads_give_the_same_result(self):
+        from unittest import mock
+        from nnunetv2.preprocessing.resampling import spline_resampling as sr
+        rng = np.random.default_rng(6)
+        for shape, new_shape in self.SHAPES:
+            image = (rng.standard_normal(shape) * 200).astype(np.float32)
+            single = sr.resize_order3(image, new_shape)
+            with mock.patch.object(sr, 'MIN_CHUNK_BYTES', 1 << 12):  # many small chunks
+                for threads in (2, 3, 8):
+                    np.testing.assert_array_equal(sr.resize_order3(image, new_shape, threads), single,
+                                                  err_msg=f'{shape} -> {new_shape}, {threads} threads')
+
+    def test_resample_data_or_seg_threads_give_the_same_result(self):
+        from nnunetv2.preprocessing.resampling.default_resampling import resample_data_or_seg
+        data = (np.random.default_rng(7).standard_normal((2, 9, 30, 26)) * 50).astype(np.float32)
+        for kwargs in ({'do_separate_z': False}, {'do_separate_z': True, 'axis': 0, 'order_z': 0},
+                       {'do_separate_z': True, 'axis': 2, 'order_z': 1}):
+            for order in (1, 3):
+                single = resample_data_or_seg(data, [14, 41, 19], is_seg=False, order=order, **kwargs)
+                threaded = resample_data_or_seg(data, [14, 41, 19], is_seg=False, order=order, num_threads=4, **kwargs)
+                np.testing.assert_array_equal(threaded, single, err_msg=f'{kwargs}, order {order}')
+
+    def test_single_case_inference_gets_the_threads(self):
+        """streaming_pipeline.with_resampling_threads hands num_threads to resampling functions that take it."""
+        from nnunetv2.inference.streaming_pipeline import with_resampling_threads
+        from nnunetv2.utilities.plans_handling.plans_handler import ConfigurationManager
+        kwargs = {'is_seg': False, 'order': 3, 'order_z': 0, 'force_separate_z': None}
+        cm = ConfigurationManager({'architecture': {}, 'resampling_fn_data': 'resample_data_or_seg_to_shape',
+                                   'resampling_fn_data_kwargs': kwargs})
+        self.assertEqual(with_resampling_threads(cm, 16).configuration['resampling_fn_data_kwargs']['num_threads'], 16)
+        self.assertNotIn('num_threads', kwargs)
 
     def test_non_finite_values_fall_back_to_skimage(self):
         from nnunetv2.preprocessing.resampling.spline_resampling import resize_order3
@@ -359,8 +391,8 @@ class TestOrder3Separable(unittest.TestCase):
         from nnunetv2.preprocessing.resampling import default_resampling as dr
         rng = np.random.default_rng(4)
         data = (rng.standard_normal((2, 9, 30, 26)) * 50).astype(np.float32)
-        skimage_only = lambda image, new_shape, order: resize(image, new_shape, order, mode='edge',
-                                                              anti_aliasing=False)
+        skimage_only = lambda image, new_shape, order, num_threads=1: resize(image, new_shape, order, mode='edge',
+                                                                             anti_aliasing=False)
         for kwargs in ({'do_separate_z': False}, {'do_separate_z': True, 'axis': 0, 'order_z': 0},
                        {'do_separate_z': True, 'axis': 2, 'order_z': 0}):
             got = dr.resample_data_or_seg(data, [14, 41, 19], is_seg=False, order=3, **kwargs)
