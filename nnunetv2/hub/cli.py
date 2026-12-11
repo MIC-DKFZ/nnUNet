@@ -187,7 +187,10 @@ def _pick_skill_targets() -> list:
     for i, n in enumerate(names, 1):
         folder, who = SKILL_TARGETS[n] if n != 'all' else ('', f'{" + ".join(SKILL_ALL)}: every tool above')
         print(f'  {i}  {n:9s} {who:72s} {folder}')
-    answer = input(f'Numbers or names, separated by spaces or commas [{" ".join(SKILL_ALL)}]: ').strip()
+    try:
+        answer = input(f'Numbers or names, separated by spaces or commas [{" ".join(SKILL_ALL)}]: ').strip()
+    except EOFError:  # no input after all: on Windows, NUL as stdin claims to be a terminal
+        raise SystemExit(f'name the agents: --install {" ".join(SKILL_TARGETS)} or all')
     picked = []
     for a in answer.replace(',', ' ').split() or list(SKILL_ALL):
         name = names[int(a) - 1] if a.isdigit() and 1 <= int(a) <= len(names) else a
