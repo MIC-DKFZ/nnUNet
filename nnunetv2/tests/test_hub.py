@@ -435,7 +435,8 @@ def test_info_text_sections_labels_variants_and_wrapping():
           'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz', 'license': 'CC-BY-4.0',
           'labels': {'kidney': 'kidney', 'tumor': 'kidney tumor', 'rare': 'rare thing'},
           'label_values': {'tumor': 2, 'kidney': 1, 'rare': 3}, 'acknowledgement': 'Data from KID.'}
-    variant = {'cv_dice': .91, 'num_parameters': 31e6, 'patch_size': [128, 128, 128], 'spacing': [1.0, 0.8, 0.8],
+    variant = {'cv_dice': .91, 'num_parameters': 31e6, 'patch_size': [128, 128, 128],
+               'spacing': [2.9999985456466676, 0.9583333134651184, 0.8],  # rounded to 4 significant digits
                'mirroring_axes': [0, 1, 2], 'has_fold_all': True, 'weights_half_precision': True}
     record = {'repo_id': 'org/kid', 'revision': '0123456789abcdef', 'tier': 'official', 'nnunet_dataset': 'Dataset1_K',
               'weights_license': 'CC-BY-NC-4.0', 'needs_external_trainer': False,
@@ -453,7 +454,7 @@ def test_info_text_sections_labels_variants_and_wrapping():
                                          ['3', 'n/a', 'rare', 'thing']]
     assert re.search(r'^    large\s+CV Dice 0\.9300$', text, re.M)  # best variant first, the selected one marked
     assert re.search(r'^  \* small\s+CV Dice 0\.9100$', text, re.M)
-    assert '31 M params, patch 128 x 128 x 128, spacing 1.0 x 0.8 x 0.8' in text
+    assert '31 M params, patch 128 x 128 x 128, spacing 3 x 0.9583 x 0.8' in text
     assert url in text and all(len(l) <= 79 for l in lines if url not in l)
     bold = info_text(record, 'small', ds, ['all'], [url], dice, bold=True, width=79)
     assert bold.startswith('\033[1morg/kid\033[0m  @') and '\033[1msmall\033[0m' in bold

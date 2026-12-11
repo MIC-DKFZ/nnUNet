@@ -173,7 +173,7 @@ def info_text(record: dict, variant: str, ds: dict, folds: list, cite: list, dic
         half = d.get('weights_half_precision')
         details = ([d['network']] if d.get('network') else []) + \
             [f'{d["num_parameters"] / 1e6:.0f} M params', f'patch {shape(d["patch_size"])}',
-             f'spacing {shape(d["spacing"])}', f'mirroring {"yes" if d["mirroring_axes"] else "no"}',
+             f'spacing {" x ".join(f"{float(s):.4g}" for s in d["spacing"])}', f'mirroring {"yes" if d["mirroring_axes"] else "no"}',
              f'fold all {"yes" if d["has_fold_all"] else "no"}'] + \
             ([] if half is None else ['fp16 weights (conv/linear)' if half else 'fp32 weights']) + \
             ([f'network built by {d["inference_trainer"]}'] if d.get('inference_trainer') else [])
