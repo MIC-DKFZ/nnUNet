@@ -99,30 +99,9 @@ def info_text(record: dict, variant: str, ds: dict, folds: list, cite: list, dic
     to `width` and never inside a word, so URLs stay whole. The layout adds only ASCII. Scripts use --json, which
     carries the same and more.
     """
-    import textwrap
-
-    def b(s):
-        return f'\033[1m{s}\033[0m' if bold else s
-
-    def wrap(text, first='', rest=None, strong=0):
-        """
-        text after the prefix `first`, wrapped to width with the prefix `rest` (default: as wide as `first`), never
-        inside a word (URLs stay whole); the first `strong` characters of text in bold.
-        """
-        rest = ' ' * len(first) if rest is None else rest
-        text = '' if text is None else str(text)
-        lines = textwrap.wrap(text, width, initial_indent=first, subsequent_indent=rest, break_long_words=False,
-                              break_on_hyphens=False) or [first.rstrip()]
-        n = min(strong, len(lines[0]) - len(first))
-        if bold and n > 0:
-            lines[0] = first + b(lines[0][len(first):len(first) + n]) + lines[0][len(first) + n:]
-        return '\n'.join(lines)
-
-    def field(key, value):
-        return wrap(value, f'  {key:10s}  ')
-
-    def heading(title, hint=''):
-        return wrap(f'{title}  {hint}' if hint else title, '', '  ', strong=len(title))
+    from nnunetv2.hub.text import Layout
+    t = Layout(width, bold)
+    wrap, field, heading = t.wrap, t.field, t.heading
 
     def shape(x):
         return ' x '.join(str(i) for i in x)
@@ -187,7 +166,7 @@ def info_text(record: dict, variant: str, ds: dict, folds: list, cite: list, dic
 
 
 def _info(args):
-    import shutil
+    from nnunetv2.hub.text import terminal_style
     from nnunetv2.hub.client import citations, default_folds, label_dice, load_index, resolve
     index = load_index(args.registry)
     record, variant = resolve(index, args.name, args.variant)
@@ -196,8 +175,7 @@ def _info(args):
     cite = citations(record, ds, streaming=False)
     out = {'model': record, 'selected_variant': variant, 'default_folds': folds, 'dataset': ds, 'citation': cite}
     dice = label_dice(ds, record['variants'][variant])
-    bold = sys.stdout.isatty() and not os.environ.get('NO_COLOR')
-    width = max(min(shutil.get_terminal_size((100, 24)).columns, 100) - 1, 40)
+    bold, width = terminal_style(sys.stdout)
     _print(out, args.json, info_text(record, variant, ds, folds, cite, dice, bold, width))
 
 

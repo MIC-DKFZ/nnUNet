@@ -373,6 +373,34 @@ def test_skill(tmp_path, monkeypatch):
         cli._skill(argparse.Namespace(install=[], dir=None))
 
 
+def test_predict_progress_table_and_classic_watcher(tmp_path, capsys):
+    import threading
+    from nnunetv2.hub.client import _progress_table, _report_when_written
+    report = _progress_table(['a.nii.gz', 'b.nii.gz'])
+    report('preprocessed', 0, 2)
+    report('exported', 1, 2)
+    report('failed', 0, 2)
+    header, first, second = capsys.readouterr().err.splitlines()
+    assert header.split() == ['case', 'elapsed', 'output']
+    assert first.split()[0] == '2/2' and first.endswith('b.nii.gz')
+    assert second.endswith('a.nii.gz  FAILED')
+    assert header.index('elapsed') + len('elapsed') == first.index(' s ') + 2  # columns line up
+
+    # classic batches: a case is reported once its file is there; after stop, a last look catches the rest
+    files = [str(tmp_path / f'case_{i}.nii.gz') for i in range(3)]
+    seen, stop = [], threading.Event()
+    open(files[1], 'w').close()
+    watcher = threading.Thread(target=_report_when_written, args=(files, lambda e, i, n: seen.append(i), stop))
+    watcher.start()
+    while not seen:
+        stop.wait(0.05)
+    for f in (files[0], files[2]):
+        open(f, 'w').close()
+    stop.set()
+    watcher.join(5)
+    assert not watcher.is_alive() and seen[0] == 1 and sorted(seen) == [0, 1, 2]
+
+
 def test_dataset_modality_prefers_the_recorded_imaging_modality():
     from nnunetv2.hub.client import dataset_modality
     assert dataset_modality({'channel_names': {'0': 'nonCT'}, 'imaging_modality': {'0': ['CT', 'MRI']}}) == 'CT+MRI'

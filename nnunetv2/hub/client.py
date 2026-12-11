@@ -27,6 +27,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from typing import List, Optional, Sequence, Tuple, Union
 
@@ -35,6 +36,7 @@ import numpy as np
 from nnunetv2.hub.metadata import NNUNET_CITATION
 from nnunetv2.hub.registry import DEFAULT_REGISTRY, REGISTRY_REPO_TYPE
 from nnunetv2.hub.results import cv_dice_text
+from nnunetv2.hub.text import Layout, terminal_style
 
 CACHE_DIR = os.environ.get('nnUNet_hub_cache', os.path.join(os.path.expanduser('~'), '.cache', 'nnunet_hub'))
 
@@ -56,7 +58,8 @@ class HubError(RuntimeError):
 def load_index(registry: str = DEFAULT_REGISTRY) -> dict:
     from huggingface_hub import hf_hub_download
     from nnunetv2.hub.registry import INDEX_SCHEMA_VERSION
-    path = hf_hub_download(registry, 'index.json', repo_type=REGISTRY_REPO_TYPE, cache_dir=CACHE_DIR)
+    path = hf_hub_download(registry, 'index.json', repo_type=REGISTRY_REPO_TYPE, cache_dir=CACHE_DIR,
+                           **_without_progress_bar())
     with open(path, encoding='utf-8') as f:
         index = json.load(f)
     if index.get('schema_version', 1) > INDEX_SCHEMA_VERSION:
@@ -292,6 +295,26 @@ def default_folds(record: dict, variant: str) -> Tuple[Union[int, str], ...]:
     return ('all',) if record['variants'][variant]['has_fold_all'] else (0, 1, 2, 3, 4)
 
 
+def _download_takes_tqdm_class() -> bool:
+    """hf_hub_download(tqdm_class=...) exists from huggingface_hub 1 on."""
+    import inspect
+    from huggingface_hub import hf_hub_download
+    return 'tqdm_class' in inspect.signature(hf_hub_download).parameters
+
+
+def _without_progress_bar() -> dict:
+    """hf_hub_download arguments that hide its progress bar, for small files (huggingface_hub >= 1)."""
+    if not _download_takes_tqdm_class():
+        return {}
+    from huggingface_hub.utils import tqdm as hf_tqdm
+
+    class Hidden(hf_tqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs['disable'] = True
+            super().__init__(*args, **kwargs)
+    return {'tqdm_class': Hidden}
+
+
 def _forwarding_tqdm(bar):
     """
     A tqdm class for hf_hub_download(tqdm_class=...) that shows nothing itself and moves `bar` by the bytes of each
@@ -335,11 +358,11 @@ def _fetch(repo_id: str, revision: str, paths: Sequence[str], local_dir: Optiona
     """
     Downloads those of `paths` that exist in the repo at `revision` (a commit) and returns the snapshot folder.
     Progress is shown in bytes, not in files: with huggingface_hub >= 1 as one bar over all files still missing,
-    before that as one bar per file (the large checkpoints). Like every huggingface_hub bar, it shows only on a
-    terminal and not with HF_HUB_DISABLE_PROGRESS_BARS. Offline, or if the repo cannot be listed, this falls back to
-    snapshot_download, which serves the cache.
+    before that as one bar per file, which for Xet downloads moves only in steps of about 64 MB (all that older
+    versions report). Like every huggingface_hub bar, it shows only on a terminal and not with
+    HF_HUB_DISABLE_PROGRESS_BARS. Offline, or if the repo cannot be listed, this falls back to snapshot_download, which
+    serves the cache.
     """
-    import inspect
     from concurrent.futures import ThreadPoolExecutor
     from huggingface_hub import HfApi, hf_hub_download, snapshot_download, try_to_load_from_cache
     from huggingface_hub.utils import tqdm as hf_tqdm
@@ -361,7 +384,7 @@ def _fetch(repo_id: str, revision: str, paths: Sequence[str], local_dir: Optiona
 
     missing = sum(size for path, size in files.items() if not present(path))
     bar, extra = None, {}
-    if missing and 'tqdm_class' in inspect.signature(hf_hub_download).parameters:
+    if missing and _download_takes_tqdm_class():
         bar = hf_tqdm(total=missing, unit='B', unit_scale=True, desc=f'Downloading {repo_id}', name='nnunetv2.hub',
                       disable=None)  # None: only on a terminal
         extra = {'tqdm_class': _forwarding_tqdm(bar)}
@@ -589,6 +612,7 @@ class HubModel:
             model.predict_batch(['a.nii.gz', 'b.nii.gz'], outputs=['a_seg.nii.gz', 'b_seg.nii.gz'])
 
     Arguments as for `nnUNetv2_hub predict`; see resolve() for names and choose_backend() for the predictor.
+    quiet (default): nnU-Net's predictors print nothing (no case names, notes or progress bars of their own).
     """
 
     def __init__(self, name: str, variant: Optional[str] = None, folds: Optional[Sequence[Union[int, str]]] = None,
@@ -617,7 +641,8 @@ class HubModel:
         configuration = self.record['variants'][self.variant]['configuration']
         self.backend, self.backend_reason = choose_backend(self.model_dir, configuration, classic)
 
-        dev = torch.device(device) if device else default_device()
+        self.device = dev = torch.device(device) if device else default_device()
+        self.quiet = quiet
         common = dict(tile_step_size=step_size, use_mirroring=self.tta, device=dev,
                       perform_everything_on_device=dev.type == 'cuda', verbose=False, allow_tqdm=not quiet)
         if self.backend == 'streaming':
@@ -630,24 +655,42 @@ class HubModel:
             self.predictor = nnUNetPredictor(**common)
         self.num_processes_preprocessing = num_processes_preprocessing
         self.num_processes_export = num_processes_export
-        self.predictor.initialize_from_trained_model_folder(self.model_dir, use_folds=self.folds)
+        with self._predictor_output():
+            self.predictor.initialize_from_trained_model_folder(self.model_dir, use_folds=self.folds)
         self.reader = self.predictor.plans_manager.image_reader_writer_class()
 
     # ------------------------------------------------------------------------------------------------------------------
-    def describe(self) -> str:
-        r, ds = self.record, self.dataset
-        lines = [f'nnU-Net hub model {r["repo_id"]}@{self.revision[:8]} ({r["tier"]}), dataset {r["dataset"]}',
-                 f'  variant {self.variant}, folds {",".join(map(str, self.folds))}, test-time mirroring '
-                 f'{"on" if self.tta else "off"}, {self.backend} predictor ({self.backend_reason})',
-                 f'  CV Dice {cv_dice_text(r["variants"][self.variant]["cv_dice"])} (pooled 5-fold cross-validation)'
-                 if r.get('cross_validation', True) else
-                 '  no cross-validation (one network trained on all training cases, no CV Dice)',
-                 f'  weights license {r["weights_license"]}; trained on data licensed {ds["license"]}']
+    def describe(self, bold: bool = False, width: int = 100, cite: bool = True) -> str:
+        """What runs: model, variant, settings, licenses and (cite) what to cite, wrapped to `width`."""
+        r, ds, t = self.record, self.dataset, Layout(width, bold)
+        cv_dice = f'{cv_dice_text(r["variants"][self.variant]["cv_dice"])}  (pooled 5-fold cross-validation)' \
+            if r.get('cross_validation', True) else 'n/a  (no cross-validation: one network trained on all cases)'
+        lines = [t.wrap(f'{r["repo_id"]}  @{self.revision[:8]}  ({r["tier"]})', '', '  ', strong=len(r['repo_id'])),
+                 t.field('dataset', r['dataset']),
+                 t.field('variant', self.variant),
+                 t.field('CV Dice', cv_dice),
+                 t.field('folds', ', '.join(map(str, self.folds))),
+                 t.field('mirroring', 'on' if self.tta else 'off'),
+                 t.field('predictor', f'{self.backend}  ({self.backend_reason})'),
+                 t.field('device', self.device),
+                 t.field('license', f'weights {r["weights_license"]}, data {ds["license"]}')]
         if ds.get('acknowledgement'):
-            lines.append(f'  acknowledgement required: {ds["acknowledgement"]}')
-        lines.append(f'  please cite (model card: https://huggingface.co/{r["repo_id"]}):')
-        lines += [f'    - {c}' for c in citations(r, ds, streaming=self.backend == 'streaming')]
+            lines.append(t.field('required', f'acknowledgement: {ds["acknowledgement"]}'))
+        if cite:
+            lines += ['', self.citation_text(bold, width)]
         return '\n'.join(lines)
+
+    def citation_text(self, bold: bool = False, width: int = 100) -> str:
+        t = Layout(width, bold)
+        return '\n'.join([t.heading('Please cite', f'(model card: https://huggingface.co/{self.record["repo_id"]})')] +
+                         [t.wrap(c, '  - ', '    ') for c in citations(self.record, self.dataset,
+                                                                       streaming=self.backend == 'streaming')])
+
+    def _predictor_output(self):
+        """While the predictor runs: with quiet, what it prints to stdout (case names, compile notes) is dropped."""
+        import contextlib
+        import io
+        return contextlib.redirect_stdout(io.StringIO()) if self.quiet else contextlib.nullcontext()
 
     def provenance(self) -> dict:
         import importlib.metadata
@@ -758,20 +801,22 @@ class HubModel:
         if isinstance(image, (str, os.PathLike)) or (isinstance(image, (list, tuple)) and image
                                                        and all(isinstance(i, (str, os.PathLike)) for i in image)):
             files = self._files(image)
-            if self.backend == 'streaming':
-                seg = self.predictor.predict_single_case_streaming(files, output=trunc,
-                                                                   save_probabilities=save_probabilities)
-            else:
-                img, props = self.reader.read_images(files)
-                seg = self.predictor.predict_single_npy_array(img, props, None, trunc, save_probabilities)
+            with self._predictor_output():
+                if self.backend == 'streaming':
+                    seg = self.predictor.predict_single_case_streaming(files, output=trunc,
+                                                                       save_probabilities=save_probabilities)
+                else:
+                    img, props = self.reader.read_images(files)
+                    seg = self.predictor.predict_single_npy_array(img, props, None, trunc, save_probabilities)
             return output if trunc is not None else seg
         img, props, back, cleanup = self._in_memory(image, spacing)
         try:
-            if self.backend == 'streaming':
-                seg = self.predictor.predict_single_npy_array_streaming(img, props, trunc,
-                                                                        save_probabilities=save_probabilities)
-            else:
-                seg = self.predictor.predict_single_npy_array(img, props, None, trunc, save_probabilities)
+            with self._predictor_output():
+                if self.backend == 'streaming':
+                    seg = self.predictor.predict_single_npy_array_streaming(img, props, trunc,
+                                                                            save_probabilities=save_probabilities)
+                else:
+                    seg = self.predictor.predict_single_npy_array(img, props, None, trunc, save_probabilities)
             return output if trunc is not None else back(seg)
         finally:
             cleanup()
@@ -780,7 +825,8 @@ class HubModel:
                       save_probabilities: bool = False, progress: bool = False) -> list:
         """
         Several cases (each a file name, or a list of files for multi-channel models), with preprocessing, prediction
-        and export overlapping. Returns the output file names, or the segmentations if `outputs` is None.
+        and export overlapping. Returns the output file names, or the segmentations if `outputs` is None. progress:
+        one line per finished case on stderr (case number, seconds since the start, output file).
         """
         lists = [self._files(c) for c in cases]
         if outputs is not None and len(outputs) != len(lists):
@@ -788,36 +834,76 @@ class HubModel:
         truncs = [self._output_truncated(o) for o in outputs] if outputs is not None else None
         if save_probabilities and truncs is None:
             raise HubError('save_probabilities needs outputs')
+        report = _progress_table([os.path.basename(f) for f in outputs or [c[0] for c in lists]]) if progress else None
         if self.backend == 'streaming':
-            start = last = time.time()
-
-            def report(event, i, total):
-                nonlocal last
-                if event in ('exported', 'failed'):
-                    now = time.time()
-                    print(f'[{i + 1}/{total}] {os.path.basename(lists[i][0])}: {event} ({now - last:.1f} s after the '
-                          f'previous case, {now - start:.1f} s in total)', file=sys.stderr)
-                    last = now
-            results = self.predictor.predict_cases_streaming(lists, None, truncs, save_probabilities=save_probabilities,
-                                                             progress_callback=report if progress else None)
+            with self._predictor_output():
+                results = self.predictor.predict_cases_streaming(lists, None, truncs, progress_callback=report,
+                                                                 save_probabilities=save_probabilities)
             return list(outputs) if outputs is not None else results
         if truncs is None:
-            return [self.predict(c) for c in lists]
+            results = []
+            for i, case in enumerate(lists):
+                results.append(self.predict(case))
+                if report:
+                    report('exported', i, len(lists))
+            return results
         # predict_from_files overlaps the stages too, but writes dataset.json, plans.json and its arguments next to
         # its outputs: let it write into a temporary folder and move the results
         tmp = tempfile.mkdtemp(prefix='.nnunet_hub_', dir=os.path.dirname(os.path.abspath(truncs[0])))
+        tmp_truncs = [os.path.join(tmp, f'case_{i:05d}') for i in range(len(lists))]
+        stop = threading.Event()
+        watcher = threading.Thread(target=_report_when_written, daemon=True,
+                                   args=([t + self.file_ending for t in tmp_truncs], report, stop)) if report else None
         try:
-            tmp_truncs = [os.path.join(tmp, f'case_{i:05d}') for i in range(len(lists))]
-            self.predictor.predict_from_files(lists, tmp_truncs, save_probabilities=save_probabilities,
-                                              num_processes_preprocessing=self.num_processes_preprocessing,
-                                              num_processes_segmentation_export=self.num_processes_export)
+            if watcher:
+                watcher.start()
+            with self._predictor_output():
+                self.predictor.predict_from_files(lists, tmp_truncs, save_probabilities=save_probabilities,
+                                                  num_processes_preprocessing=self.num_processes_preprocessing,
+                                                  num_processes_segmentation_export=self.num_processes_export)
+            stop.set()
+            if watcher:
+                watcher.join()
             for t, final in zip(tmp_truncs, truncs):
                 for ext in (self.file_ending, '.npz', '.pkl'):
                     if os.path.isfile(t + ext):
                         shutil.move(t + ext, final + ext)
         finally:
+            stop.set()
             shutil.rmtree(tmp, ignore_errors=True)
         return list(outputs)
+
+
+def _progress_table(names: Sequence[str]):
+    """
+    Prints the column header of a batch's progress to stderr and returns report(event, index, total), which adds a
+    line for each case that was written ('exported') or failed: case number, seconds since the start, file name.
+    """
+    start, n = time.time(), len(names)
+    width = max(4, 2 * len(str(n)) + 1)
+    print(f'  {"case":>{width}}  {"elapsed":>8}  output', file=sys.stderr)
+
+    def report(event, i, total):
+        if event in ('exported', 'failed'):
+            print(f'  {f"{i + 1}/{n}":>{width}}  {time.time() - start:6.1f} s  {names[i]}'
+                  f'{"  FAILED" if event == "failed" else ""}', file=sys.stderr)
+    return report
+
+
+def _report_when_written(files: Sequence[str], report, stop) -> None:
+    """
+    Progress of a classic batch (predict_from_files reports nothing): report('exported', i, n) as each output file
+    appears, until all are there or `stop` is set (a final look then catches the last ones).
+    """
+    pending = list(range(len(files)))
+    while pending:
+        last_look = stop.is_set()
+        for i in [i for i in pending if os.path.isfile(files[i])]:
+            report('exported', i, len(files))
+            pending.remove(i)
+        if last_look:
+            break
+        stop.wait(0.2)
 
 
 def default_device():
@@ -851,10 +937,19 @@ def predict(name: str, inputs: Union[str, Sequence[str]], output: str, variant: 
     with HubModel(name, variant=variant, folds=folds, device=device, tta=tta, step_size=step_size,
                   revision=revision, classic=classic, num_processes_preprocessing=num_processes_preprocessing,
                   num_processes_export=num_processes_segmentation_export, registry=registry) as model:
-        print(model.describe(), file=sys.stderr)
+        bold, width = terminal_style(sys.stderr)
+        print(model.describe(bold, width, cite=False), file=sys.stderr)
+        folder = (os.path.dirname(single_output) or '.') if single_output else output
+        print('\n' + Layout(width, bold).heading(f'Predicting {len(cases)} case{"s" * (len(cases) != 1)}',
+                                                  f'into {folder}'), file=sys.stderr)
+        start = time.time()
         model.predict_batch(cases, [t + model.file_ending for t in truncs], save_probabilities=save_probabilities,
                             progress=True)
         provenance = model.provenance()
-    with open(provenance_file(output, folder=single_output is None), 'w', encoding='utf-8') as f:
+        cite = model.citation_text(bold, width)
+    record = provenance_file(output, folder=single_output is None)
+    with open(record, 'w', encoding='utf-8') as f:
         json.dump(provenance, f, indent=1)
+    print(f'Done in {time.time() - start:.1f} s. What was run (model, settings, labels): {record}', file=sys.stderr)
+    print('\n' + cite, file=sys.stderr)
     return provenance
