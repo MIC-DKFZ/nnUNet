@@ -62,6 +62,16 @@ The dates are the dates of the release tags.
 
 ### Changed
 
+- **New datasets are read in RAS orientation.** For .nii.gz, .nrrd, .mha and the other formats SimpleITK reads, the
+  default reader is now `SimpleITKIOWithReorient`. It reorients every 3D image to RAS, so all cases of a dataset have
+  the same array orientation however they are stored. Before, nnU-Net used the stored array order (`SimpleITKIO`), and
+  in datasets with mixed orientations some cases were mirrored or had their axes swapped. Models trained without
+  left/right mirroring could then swap left and right. Predictions are written in the orientation of the input.
+  Trained models keep the reader named in their plans. Plans made from a dataset fingerprint of an older version keep
+  `SimpleITKIO`; extract the fingerprint again (`--clean`) to switch. Set `"overwrite_image_reader_writer":
+  "SimpleITKIO"` in dataset.json to keep the old behaviour for a new dataset. `nnUNetv2_ensemble` and
+  `nnUNetv2_find_best_configuration` refuse to ensemble models that use different readers. See
+  [Supported file formats](documentation/dataset_format.md#supported-file-formats) and [default reader][ct-reorient].
 - **Checkpoints are safetensors files.** `checkpoint_final`, `checkpoint_best` and `checkpoint_latest` are written as
   `.safetensors` instead of `.pth`. Old `.pth` checkpoints keep working everywhere. `checkpoint_final` no longer holds
   the optimizer state, so it is about half as large. Continuing a finished training therefore starts with a fresh
@@ -569,6 +579,7 @@ and to extend. See [What is different in v2?][v2-diff] and the
 - nnU-Net v1 and v2 can be installed side by side. Datasets (not trained models) can be converted from v1 with
   `nnUNetv2_convert_old_nnUNet_dataset`.
 
+[ct-reorient]: documentation/changes-for-custom-trainers.md#the-default-reader-reorients-to-ras-simpleitkiowithreorient
 [ct-sigusr1]: documentation/changes-for-custom-trainers.md#-num_gpus-x-the-launcher-passes-sigusr1-on-to-its-workers
 [ct-wandb]: documentation/changes-for-custom-trainers.md#ddp-wb-runs-on-global-rank-0-only
 [ct-pickles]: documentation/changes-for-custom-trainers.md#no-pickles-case-properties-are-json-files-older-pickles-are-loaded-restricted

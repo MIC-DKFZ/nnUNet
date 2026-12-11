@@ -197,7 +197,9 @@ class DatasetFingerprintExtractor(object):
                     "spacings": spacings,
                     "shapes_after_crop": shapes_after_crop,
                     'foreground_intensity_properties_per_channel': intensity_statistics_per_channel,
-                    "median_relative_size_after_cropping": median_relative_size_after_cropping
+                    "median_relative_size_after_cropping": median_relative_size_after_cropping,
+                    # spacings and shapes are in the array orientation of this reader. The planner uses the same one
+                    "image_reader_writer": reader_writer_class.__name__
                 }
 
             try:

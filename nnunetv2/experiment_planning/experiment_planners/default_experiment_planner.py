@@ -10,11 +10,12 @@ from dynamic_network_architectures.building_blocks.helper import convert_dim_to_
 
 from nnunetv2.configuration import ANISO_THRESHOLD
 from nnunetv2.experiment_planning.experiment_planners.network_topology import get_pool_and_conv_props
-from nnunetv2.imageio.reader_writer_registry import determine_reader_writer_from_dataset_json
+from nnunetv2.imageio.reader_writer_registry import determine_reader_writer_from_dataset_json, \
+    LIST_OF_IO_CLASSES_BEFORE_2_9
 from nnunetv2.paths import nnUNet_raw, nnUNet_preprocessed
 from nnunetv2.preprocessing.normalization.map_channel_name_to_normalization import get_normalization_scheme
 from nnunetv2.preprocessing.resampling.default_resampling import resample_data_or_seg_to_shape, compute_new_shape
-from nnunetv2.utilities.dataset_name_id_conversion import maybe_convert_to_dataset_name
+from nnunetv2.utilities.dataset_name_id_conversion import maybe_convert_to_dataset_name, convert_dataset_name_to_id
 from nnunetv2.utilities.default_n_proc_DA import get_allowed_n_proc_DA
 from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
 from nnunetv2.utilities.json_export import recursive_fix_for_json_export
@@ -87,8 +88,24 @@ class ExperimentPlanner(object):
                                     join(preprocessed_folder, 'splits_final.json'))
 
     def determine_reader_writer(self):
+        """
+        The reader the dataset fingerprint was extracted with: the fingerprint's spacings and shapes are in its array
+        orientation. Fingerprints from before nnU-Net 2.9.0 do not name it. They were extracted with the default of
+        that time (SimpleITKIO for .nii.gz and the other SimpleITK formats), which plans from them keep using.
+        """
         example_image = self.dataset[self.dataset.keys().__iter__().__next__()]['images'][0]
-        return determine_reader_writer_from_dataset_json(self.dataset_json, example_image)
+        fingerprint_reader = self.dataset_fingerprint.get('image_reader_writer')
+        if fingerprint_reader is None:
+            return determine_reader_writer_from_dataset_json(self.dataset_json, example_image,
+                                                             io_classes=LIST_OF_IO_CLASSES_BEFORE_2_9)
+        reader = determine_reader_writer_from_dataset_json(self.dataset_json, example_image)
+        if reader.__name__ != fingerprint_reader:
+            raise RuntimeError(f'The dataset fingerprint of {self.dataset_name} was extracted with the image reader '
+                               f'{fingerprint_reader}, but the planner would now use {reader.__name__} (did '
+                               f'overwrite_image_reader_writer in dataset.json change?). The fingerprint has to be '
+                               f'extracted again with the new reader: nnUNetv2_extract_fingerprint -d '
+                               f'{convert_dataset_name_to_id(self.dataset_name)} --clean')
+        return reader
 
     @staticmethod
     def static_estimate_VRAM_usage(patch_size: Tuple[int],

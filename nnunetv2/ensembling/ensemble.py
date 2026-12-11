@@ -48,6 +48,20 @@ def merge_files(list_of_files,
         save_properties(properties, output_filename_truncated)
 
 
+def _check_same_image_reader_writer(plans_files: List[str]) -> None:
+    """
+    Predictions are averaged voxel by voxel in the array orientation of the reader each model was planned with. Two
+    readers can orient the same image differently (SimpleITKIO keeps the stored array order, SimpleITKIOWithReorient,
+    the default since nnU-Net 2.9.0, reorients to RAS), and averaging across them would mix voxels from different
+    places. plans.json files that do not exist are skipped.
+    """
+    readers = {f: load_json(f)['image_reader_writer'] for f in plans_files if isfile(f)}
+    if len(set(readers.values())) > 1:
+        raise RuntimeError('Cannot ensemble predictions of models that use different image readers, because the '
+                           'readers may orient the images differently: ' +
+                           ', '.join(f'{r} ({f})' for f, r in readers.items()))
+
+
 def ensemble_folders(list_of_input_folders: List[str],
                      output_folder: str,
                      save_merged_probabilities: bool = False,
@@ -79,6 +93,7 @@ def ensemble_folders(list_of_input_folders: List[str],
         plans = load_json(join(list_of_input_folders[0], 'plans.json'))
 
     plans_manager = PlansManager(plans)
+    _check_same_image_reader_writer([join(i, 'plans.json') for i in list_of_input_folders])
 
     # now collect the files in each of the folders and enforce that all files are present in all folders
     files_per_folder = [set(subfiles(i, suffix='.npz', join=False)) for i in list_of_input_folders]
@@ -137,6 +152,7 @@ def ensemble_crossvalidations(list_of_trained_model_folders: List[str],
     """
     dataset_json = load_json(join(list_of_trained_model_folders[0], 'dataset.json'))
     plans_manager = PlansManager(join(list_of_trained_model_folders[0], 'plans.json'))
+    _check_same_image_reader_writer([join(i, 'plans.json') for i in list_of_trained_model_folders])
 
     # first collect all unique filenames
     files_per_folder = {}

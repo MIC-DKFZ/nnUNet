@@ -167,8 +167,13 @@ def _dicom_orient_view(itk_image: sitk.Image, orientation: str) -> Tuple[np.ndar
     direction), the image the voxels are a view of). For scalar 3d images the voxels are a view of itk_image's own
     buffer, permuted and flipped as DICOMOrient permutes and flips the axes, and the geometry is what DICOMOrient gives
     a one-byte stand-in with the same geometry. That avoids the reoriented copy (and DICOMOrient's intermediate one).
+    Images that are not 3d (2d images, and 4d images that hold several channels) are returned as they are stored:
+    DICOMOrient only works on 3d images.
     """
-    if itk_image.GetDimension() != 3 or itk_image.GetNumberOfComponentsPerPixel() != 1:
+    if itk_image.GetDimension() != 3:
+        return sitk.GetArrayViewFromImage(itk_image), \
+            (itk_image.GetSpacing(), itk_image.GetOrigin(), itk_image.GetDirection()), itk_image
+    if itk_image.GetNumberOfComponentsPerPixel() != 1:
         oriented = sitk.DICOMOrient(itk_image, orientation)
         geometry = (oriented.GetSpacing(), oriented.GetOrigin(), oriented.GetDirection())
         return sitk.GetArrayViewFromImage(oriented), geometry, oriented
@@ -206,7 +211,9 @@ class SimpleITKIOWithReorient(SimpleITKIO):
 
         spacings_for_nnunet = []
         for f, itk_image in zip(image_fnames, itk_images):
-            original_orientation = sitk.DICOMOrientImageFilter_GetOrientationFromDirectionCosines(itk_image.GetDirection())
+            # None for images that are not 3d: those are not reoriented (see _dicom_orient_view)
+            original_orientation = sitk.DICOMOrientImageFilter_GetOrientationFromDirectionCosines(
+                itk_image.GetDirection()) if itk_image.GetDimension() == 3 else None
             npy_image, geometry, viewed_image = _dicom_orient_view(itk_image, orientation)
             spacings.append(geometry[0])
             origins.append(geometry[1])
@@ -292,4 +299,6 @@ class SimpleITKIOWithReorient(SimpleITKIO):
 
     def seg_to_sitk(self, seg: np.ndarray, properties: dict) -> sitk.Image:
         """The image write_seg would write, in memory (reoriented back to the input's orientation)."""
-        return sitk.DICOMOrient(super().seg_to_sitk(seg, properties), properties['sitk_stuff']['original_orientation'])
+        itk_image = super().seg_to_sitk(seg, properties)
+        original_orientation = properties['sitk_stuff']['original_orientation']
+        return itk_image if original_orientation is None else sitk.DICOMOrient(itk_image, original_orientation)

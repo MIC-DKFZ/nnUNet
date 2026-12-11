@@ -1,5 +1,24 @@
 # Changes that affect custom trainers
 
+## The default reader reorients to RAS: `SimpleITKIOWithReorient`
+
+`SimpleITKIOWithReorient` now comes before `SimpleITKIO` in `LIST_OF_IO_CLASSES`, so
+`determine_reader_writer_from_file_ending` and `determine_reader_writer_from_dataset_json` return it for .nii.gz, .nrrd,
+.mha and the other SimpleITK formats (unless dataset.json names a reader). Code that reads images with the reader they
+return gets arrays in RAS orientation, not in stored array order. Both functions take a new argument `io_classes`;
+`io_classes=LIST_OF_IO_CLASSES_BEFORE_2_9` gives the old order and with it `SimpleITKIO`.
+
+- The dataset fingerprint has a new key `image_reader_writer`, the reader it was extracted with.
+  `ExperimentPlanner.determine_reader_writer` returns that reader. For a fingerprint without the key (extracted
+  before 2.9.0) it chooses with `LIST_OF_IO_CLASSES_BEFORE_2_9`. If the reader it would choose now differs from the
+  fingerprint's (dataset.json changed), it raises an error that asks to extract the fingerprint again. Planners that
+  override `determine_reader_writer` are not affected.
+- `SimpleITKIOWithReorient` reads images that are not 3D (2D images, and 4D images that hold several channels) as
+  `SimpleITKIO` does, instead of raising an error. Their `properties['sitk_stuff']['original_orientation']` is
+  `None`, and `write_seg` writes them without reorientation.
+- `ensemble_folders` and `ensemble_crossvalidations` raise an error if the `plans.json` files of the folders name
+  different image readers.
+
 ## `-num_gpus X`: the launcher passes SIGUSR1 on to its workers
 
 The process that `nnUNetv2_train -num_gpus X` starts spawns one worker per GPU. It used to have no `SIGUSR1` handler,

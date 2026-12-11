@@ -9,7 +9,7 @@ from batchgenerators.utilities.file_and_folder_operations import join, load_json
 
 from nnunetv2.experiment_planning.dataset_fingerprint import fingerprint_extractor
 from nnunetv2.experiment_planning.dataset_fingerprint.fingerprint_extractor import DatasetFingerprintExtractor
-from nnunetv2.imageio.simpleitk_reader_writer import SimpleITKIO
+from nnunetv2.imageio.simpleitk_reader_writer import SimpleITKIOWithReorient
 
 
 class TestDatasetFingerprintExtractor(unittest.TestCase):
@@ -98,9 +98,12 @@ class TestDatasetFingerprintExtractorRun(unittest.TestCase):
         # the cases are analyzed in shuffled order and finish in any order. The fingerprint must not show that
         extractor = self._extractor()
         fingerprint = extractor.run()
+        # the default reader for .nii.gz since nnU-Net 2.9.0, recorded so that the planner uses the same one
+        self.assertEqual(fingerprint['image_reader_writer'], 'SimpleITKIOWithReorient')
         num_samples = int(extractor.num_foreground_voxels_for_intensitystats // self.NUM_CASES)
         expected = [DatasetFingerprintExtractor.analyze_case(extractor.dataset[k]['images'],
-                                                             extractor.dataset[k]['label'], SimpleITKIO, num_samples)
+                                                             extractor.dataset[k]['label'], SimpleITKIOWithReorient,
+                                                             num_samples)
                     for k in extractor.dataset.keys()]
         self.assertEqual(len({tuple(e[0]) for e in expected}), self.NUM_CASES)  # the test needs distinct cases
         self.assertEqual([tuple(i) for i in fingerprint['shapes_after_crop']], [tuple(e[0]) for e in expected])

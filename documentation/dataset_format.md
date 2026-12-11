@@ -65,12 +65,27 @@ of what the raw data was provided in! This is for performance reasons.
 By default, the following file formats are supported:
 
 - NaturalImage2DIO: .png, .bmp, .tif, .tiff
-- NibabelIO: .nii.gz, .nrrd, .mha
-- NibabelIOWithReorient: .nii.gz, .nrrd, .mha. This reader will reorient images to RAS!
-- SimpleITKIO: .nii.gz, .nrrd, .mha
+- SimpleITKIOWithReorient: .nii.gz, .nrrd, .mha. This reader reorients 3D images to RAS. It is the default for these
+file formats since nnU-Net 2.9.0 (see below).
+- SimpleITKIO: .nii.gz, .nrrd, .mha. Reads images in the array order they are stored in. This was the default before
+nnU-Net 2.9.0.
+- NibabelIO: .nii.gz, .nii
+- NibabelIOWithReorient: .nii.gz, .nii. This reader reorients images to RAS.
 - Tiff3DIO: .tif, .tiff. 3D tif images! Since TIF does not have a standardized way of storing spacing information,
 nnU-Net expects each TIF file to be accompanied by an identically named .json file that contains this information (see
 [here](#datasetjson)).
+
+nnU-Net works on the voxel arrays of the images. If the cases of a dataset are stored in different orientations
+(different direction matrices), the same anatomy ends up at different positions in their arrays: mirrored, or with
+the axes in a different order. A model trained on such arrays can, for example, swap left and right. This is why the
+default reader reorients every 3D image to RAS. It writes predictions back in the orientation of the input image.
+
+The reader that was used is stored in the plans, so a trained model always reads images like its training data was
+read. The dataset fingerprint also names its reader, and the planner uses the same one. Fingerprints extracted before
+nnU-Net 2.9.0 do not name one: plans made from them keep using SimpleITKIO, so they match the plans made before. To
+switch such a dataset to the new default, extract its fingerprint again (`nnUNetv2_plan_and_preprocess` or
+`nnUNetv2_extract_fingerprint` with `--clean`). To keep reading a new dataset in stored array order, set
+`"overwrite_image_reader_writer": "SimpleITKIO"` in its dataset.json.
 
 The file extension lists are not exhaustive and depend on what the backend supports. For example, nibabel and SimpleITK
 support more than the three given here. The file endings given here are just the ones we tested!
@@ -199,7 +214,8 @@ Important changes relative to nnU-Net v1:
 - labels are structured differently (name -> int instead of int -> name). This was needed to support [region-based training](region_based_training.md)
 - "file_ending" is added to support different input file types
 - "overwrite_image_reader_writer" optional! Can be used to specify a certain (custom) ReaderWriter class that should
-be used with this dataset. If not provided, nnU-Net will automatically determine the ReaderWriter
+be used with this dataset. If not provided, nnU-Net will automatically determine the ReaderWriter (see
+[Supported file formats](#supported-file-formats))
 - "regions_class_order" only used in [region-based training](region_based_training.md)
 
 There is a utility with which you can generate the dataset.json automatically. You can find it
