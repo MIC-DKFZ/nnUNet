@@ -354,6 +354,10 @@ def test_skill(tmp_path, monkeypatch):
     assert (tmp_path / '.claude/skills' / cli.SKILL_NAME / 'SKILL.md').is_file()
     with pytest.raises(SystemExit):
         cli._skill(argparse.Namespace(install=['notanagent'], dir=None))
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True)  # Windows: NUL as stdin claims to be a terminal
+    monkeypatch.setattr('builtins.input', lambda *a: (_ for _ in ()).throw(EOFError))
+    with pytest.raises(SystemExit, match='name the agents'):
+        cli._skill(argparse.Namespace(install=[], dir=None))
 
 
 def test_search_modality_and_words():
@@ -361,6 +365,8 @@ def test_search_modality_and_words():
     assert modality(['CT']) == 'CT' and modality(['CTA']) == 'CT'
     assert modality(['T1', 't1gd', 'FLAIR']) == 'MRI' and modality(['T2', 'ADC', 'PD-W']) == 'MRI'
     assert modality(['CT', 'PET']) == 'CT+PET' and modality(['noNorm']) == 'other'
+    assert modality(['ceT1']) == 'MRI' and modality(['ssfp']) == 'MRI' and modality(['reg_IR', 'reg_T1']) == 'MRI'
+    assert modality(['MRA/CTA']) == 'CT+MRI' and modality(['ceCT']) == 'CT'
 
     def model(repo, ds):
         return {'repo_id': repo, 'dataset': ds, 'tier': 'official', 'cv_dice': 0.9, 'best_variant': 'v',

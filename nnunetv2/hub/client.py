@@ -66,14 +66,15 @@ def load_index(registry: str = DEFAULT_REGISTRY) -> dict:
 
 
 # channel names that mean MRI (sequences like T1, T1ce, T2, FLAIR, ADC, DWI are named instead of "MRI")
-MRI_CHANNEL_PREFIXES = ('mr', 't1', 't2', 'flair', 'adc', 'dwi', 'pd', 'swi', 'cine', 'dce', 'dixon')
+MRI_CHANNEL_PREFIXES = ('mr', 't1', 't2', 'flair', 'adc', 'dwi', 'pd', 'swi', 'cine', 'dce', 'dixon', 'ssfp', 'ir')
 
 
 def modality(channel_names: Sequence[str]) -> str:
     """CT, MRI, PET or other, from a model's input channel names; several joined with + (e.g. CT+PET)."""
     kinds = set()
-    for c in channel_names:
-        name = c.lower()
+    # 'MRA/CTA' is either; 'reg_' (registered) and 'ce' (contrast-enhanced, e.g. ceT1) do not change the modality
+    for name in (n.strip().removeprefix('reg_') for c in channel_names for n in c.lower().split('/')):
+        name = name[2:] if name.startswith('ce') and name != 'ce' else name
         if name.startswith('ct') or name == 'cbct':
             kinds.add('CT')
         elif name.startswith(MRI_CHANNEL_PREFIXES):
