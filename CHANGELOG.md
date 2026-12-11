@@ -53,8 +53,7 @@ The dates are the dates of the release tags.
   layers.
 - `nnUNetTrainer_chunkedLoss` computes the loss in chunks over the batch. It avoids a CUDA "illegal memory access" when
   batch size, number of classes and patch size together exceed an int32 indexing limit in PyTorch.
-- New trainer variants `nnUNetTrainer_onlyMirror01_SV`, `nnUNetTrainer_onlyMirror01_DASegOrd0_noSmooth` and
-  `nnUNetTrainer_2epochs`.
+- New trainer variants `nnUNetTrainer_onlyMirror01_SV` and `nnUNetTrainer_2epochs`.
 - The NIfTI readers can read images that are already in memory (`read_nibabel_images`, `read_sitk_images`). See
   [NIfTI readers][ct-readers].
 - Architecture arguments in plans files can be lists of classes, for example one block type per resolution stage.

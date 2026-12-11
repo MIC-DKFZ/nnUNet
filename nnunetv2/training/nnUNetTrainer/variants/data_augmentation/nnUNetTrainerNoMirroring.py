@@ -24,7 +24,6 @@ from batchgeneratorsv2.transforms.utils.random import RandomTransform
 from batchgeneratorsv2.transforms.utils.remove_label import RemoveLabelTansform
 from batchgeneratorsv2.transforms.utils.seg_to_regions import ConvertSegmentationToRegionsTransform
 from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
-from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainerDiceLoss import nnUNetTrainerDiceCELoss_noSmooth
 
 
 class nnUNetTrainerNoMirroring(nnUNetTrainer):
@@ -214,11 +213,3 @@ class nnUNetTrainer_onlyMirror01_DASegOrd0(nnUNetTrainer_onlyMirror01):
             transforms.append(DownsampleSegForDSTransform(ds_scales=deep_supervision_scales))
 
         return ComposeTransforms(transforms)
-
-
-class nnUNetTrainer_onlyMirror01_DASegOrd0_noSmooth(nnUNetTrainerDiceCELoss_noSmooth,
-                                                    nnUNetTrainer_onlyMirror01_DASegOrd0):
-    """
-    nnUNetTrainer_onlyMirror01_DASegOrd0 with the Dice smoothing term of the loss set to 0
-    (loss from nnUNetTrainerDiceCELoss_noSmooth, everything else from nnUNetTrainer_onlyMirror01_DASegOrd0)
-    """
