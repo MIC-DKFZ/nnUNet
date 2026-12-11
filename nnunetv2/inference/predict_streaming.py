@@ -243,6 +243,23 @@ def find_linear_head(network: torch.nn.Module) -> Tuple[Union[str, None], str]:
     return f'decoder.seg_layers.{len(decoder.seg_layers) - 1}', ''
 
 
+def default_single_case_threads() -> int:
+    """
+    CPU threads for loading and preprocessing a single case in the background: the physical cores where they can be
+    told apart (Linux with SMT on: half the logical CPUs), else every logical CPU. torch's OpenMP threads on every
+    logical CPU slowed the main thread (building the network, GPU warm-up) by ~1.6 s on a 16-core / 32-thread Ryzen 9
+    7950X while a CT was preprocessed in the background; with 16 they did not, and preprocessing was as fast.
+    """
+    n = os.cpu_count() or 1
+    try:
+        with open('/sys/devices/system/cpu/smt/active') as f:
+            if f.read().strip() == '1':
+                return max(1, n // 2)
+    except OSError:
+        pass
+    return n
+
+
 def _load_and_preprocess_single_case(load_fn: Optional[Callable], case: Any, plans_manager: PlansManager,
                                      configuration_manager, dataset_json: dict, verbose: bool, threads: int):
     """load_and_preprocess with `threads` CPU threads for torch and the data resampling (see
@@ -268,7 +285,7 @@ def preprocess_single_case_in_background(case: Any, model_training_output_dir: s
     (initialize_from_trained_model_folder). Hand the Future to predict_single_case_streaming(case, ...,
     preprocessed=future) of a predictor initialized from the same folder, whose checkpoints were trained with
     configuration_name: the case is preprocessed exactly as that predictor would (same function, plans and threads:
-    num_threads None means every core, the predictor's default).
+    num_threads None means default_single_case_threads(), the predictor's default).
     """
     plans_manager = PlansManager(load_json(join(model_training_output_dir, 'plans.json')))
     configuration_manager = plans_manager.get_configuration(configuration_name)
@@ -276,7 +293,7 @@ def preprocess_single_case_in_background(case: Any, model_training_output_dir: s
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='nnunet_preprocessing')
     try:
         return pool.submit(_load_and_preprocess_single_case, load_fn, case, plans_manager, configuration_manager,
-                           dataset_json, verbose, num_threads or os.cpu_count())
+                           dataset_json, verbose, num_threads or default_single_case_threads())
     finally:
         pool.shutdown(wait=False)  # the thread finishes the case; the Future stays valid
 
@@ -309,8 +326,9 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
     _ring_margin = 1
     # fused Triton kernels where available and kernels_selftest passes (private; tests switch them off for the reference)
     _use_triton_kernels = True
-    # CPU threads for torch resampling when a single case is preprocessed in this process (None: every core). Batch
-    # workers keep the plans' setting: there the workers run side by side.
+    # CPU threads for torch and the data resampling when a single case is preprocessed in this process (None:
+    # default_single_case_threads(), the physical cores). Batch workers keep the plans' setting: there the workers run
+    # side by side.
     single_case_preprocessing_threads: Optional[int] = None
     # save_probabilities (streaming_probabilities.py): <case>.b2nd instead of nnUNetPredictor's .npz; output planes
     # per chunk of the file (= per write) and blosc2 compression threads of its writer; storage dtype 'uint16' (default)
@@ -664,7 +682,7 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         seconds)."""
         return _load_and_preprocess_single_case(load_fn, case, self.plans_manager, self.configuration_manager,
                                                 self.dataset_json, self.verbose_preprocessing,
-                                                self.single_case_preprocessing_threads or os.cpu_count())
+                                                self.single_case_preprocessing_threads or default_single_case_threads())
 
     @torch.inference_mode()
     def warm_up(self, ring_dtype: torch.dtype = torch.half):
