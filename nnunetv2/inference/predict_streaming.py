@@ -73,7 +73,7 @@ import itertools
 import os
 import time
 import weakref
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from threading import Thread
 from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
@@ -241,6 +241,44 @@ def find_linear_head(network: torch.nn.Module) -> Tuple[Union[str, None], str]:
             any(p != 0 for p in head.padding):
         return None, f'the output layer is not a 1x1 convolution ({head})'
     return f'decoder.seg_layers.{len(decoder.seg_layers) - 1}', ''
+
+
+def _load_and_preprocess_single_case(load_fn: Optional[Callable], case: Any, plans_manager: PlansManager,
+                                     configuration_manager, dataset_json: dict, verbose: bool, threads: int):
+    """load_and_preprocess with `threads` CPU threads for torch and the data resampling (see
+    nnUNetPredictorStreaming._load_and_preprocess_single_case). Returns (data, properties, seconds)."""
+    t = time.perf_counter()
+    previous = torch.get_num_threads()
+    torch.set_num_threads(threads)
+    try:
+        preprocessor = configuration_manager.preprocessor_class(verbose=verbose)
+        data, properties = load_and_preprocess(load_fn, case, plans_manager, configuration_manager, dataset_json,
+                                               preprocessor, resampling_threads=threads)
+    finally:
+        torch.set_num_threads(previous)
+    return data, properties, time.perf_counter() - t
+
+
+def preprocess_single_case_in_background(case: Any, model_training_output_dir: str, configuration_name: str,
+                                         load_fn: Optional[Callable] = None, num_threads: Optional[int] = None,
+                                         verbose: bool = False) -> Future:
+    """
+    Start loading and preprocessing one case in a background thread before there is a predictor, from the model
+    folder's plans.json and dataset.json, so that it overlaps with building the network
+    (initialize_from_trained_model_folder). Hand the Future to predict_single_case_streaming(case, ...,
+    preprocessed=future) of a predictor initialized from the same folder, whose checkpoints were trained with
+    configuration_name: the case is preprocessed exactly as that predictor would (same function, plans and threads:
+    num_threads None means every core, the predictor's default).
+    """
+    plans_manager = PlansManager(load_json(join(model_training_output_dir, 'plans.json')))
+    configuration_manager = plans_manager.get_configuration(configuration_name)
+    dataset_json = load_json(join(model_training_output_dir, 'dataset.json'))
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='nnunet_preprocessing')
+    try:
+        return pool.submit(_load_and_preprocess_single_case, load_fn, case, plans_manager, configuration_manager,
+                           dataset_json, verbose, num_threads or os.cpu_count())
+    finally:
+        pool.shutdown(wait=False)  # the thread finishes the case; the Future stays valid
 
 
 class nnUNetPredictorStreaming(nnUNetPredictor):
@@ -552,7 +590,7 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
                                       export_fn: Optional[Callable] = None, export_kwargs: Optional[dict] = None,
                                       slab_axis: Union[int, None] = None, ring_dtype: torch.dtype = torch.half,
                                       on_error: str = 'raise', progress_callback: Optional[Callable] = None,
-                                      save_probabilities: bool = False):
+                                      save_probabilities: bool = False, preprocessed: Optional[Future] = None):
         """
         One case, entirely in this process - no worker pools to start: load_fn(case) (None: case is a list of image
         files, read with the plans' reader) and nnU-Net's preprocessing, the streaming GPU pass, then
@@ -566,6 +604,8 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         they run in the worker processes).
         save_probabilities: also write the probabilities to output + '.b2nd' (+ '_properties.json'; output must be a
         str) from the GPU pass, plane by plane (streaming_probabilities.py); 'predict' then includes writing them.
+        preprocessed: the Future of preprocess_single_case_in_background(case, ...), if the caller started loading and
+        preprocessing this case before initializing the predictor; it is used instead of loading the case here.
         """
         assert on_error in ('raise', 'skip'), f"on_error must be 'raise' or 'skip', got {on_error!r}"
         self._check_probability_outputs(save_probabilities, [output])
@@ -578,7 +618,8 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
             # GIL, torch resampling gets every core) while this thread gets the GPU ready (warm_up: it has to be the
             # thread that runs the network). The GPU pass starts when both are done.
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix='nnunet_preprocessing') as background:
-                loading = background.submit(self._load_and_preprocess_single_case, load_fn, case)
+                loading = preprocessed if preprocessed is not None else \
+                    background.submit(self._load_and_preprocess_single_case, load_fn, case)
                 stage = 'predict'
                 t = time.perf_counter()
                 with self._quiet():
@@ -621,17 +662,9 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         its own operations and torch resampling. The CLIs set one torch thread on CUDA for the GPU loop; torch's OpenMP
         thread count is per thread once set, so raising it here leaves that thread alone. Returns (data, properties,
         seconds)."""
-        t = time.perf_counter()
-        threads = self.single_case_preprocessing_threads or os.cpu_count()
-        previous = torch.get_num_threads()
-        torch.set_num_threads(threads)
-        try:
-            preprocessor = self.configuration_manager.preprocessor_class(verbose=self.verbose_preprocessing)
-            data, properties = load_and_preprocess(load_fn, case, self.plans_manager, self.configuration_manager,
-                                                   self.dataset_json, preprocessor, resampling_threads=threads)
-        finally:
-            torch.set_num_threads(previous)
-        return data, properties, time.perf_counter() - t
+        return _load_and_preprocess_single_case(load_fn, case, self.plans_manager, self.configuration_manager,
+                                                self.dataset_json, self.verbose_preprocessing,
+                                                self.single_case_preprocessing_threads or os.cpu_count())
 
     @torch.inference_mode()
     def warm_up(self, ring_dtype: torch.dtype = torch.half):
@@ -885,7 +918,9 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         unpickled whole to read its metadata, so .pth weights are loaded right away.
         """
         # nnUNetTrainer.build_network_architecture is exactly this call; importing the trainer module would pull in
-        # the training stack (losses -> torch._dynamo, ~0.4 s per process) for nothing
+        # the training stack (losses -> torch._dynamo, ~0.4 s per process) for nothing. allow_init=False: the
+        # checkpoint's weights replace the initialization before the network ever runs, and the He initialization
+        # takes ~1 s on a ResEnc L (1.29 -> 0.31 s for build + load)
         from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
 
         with self._quiet():
@@ -926,7 +961,7 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
             network = get_network_from_plans(configuration_manager.network_arch_class_name,
                                              configuration_manager.network_arch_init_kwargs,
                                              configuration_manager.network_arch_init_kwargs_req_import,
-                                             num_input_channels, num_output_channels, allow_init=True,
+                                             num_input_channels, num_output_channels, allow_init=False,
                                              deep_supervision=False)
             self.manual_initialization(network, plans_manager, configuration_manager, parameters, dataset_json,
                                        trainer_name, inference_allowed_mirroring_axes)

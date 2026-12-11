@@ -149,6 +149,30 @@ class TestStreamingBatch(unittest.TestCase):
                                         {'scale': 2})
         self.assertSameResults(got, ref)
 
+    def test_case_preprocessed_before_the_predictor(self):
+        """preprocess_single_case_in_background (started from the model folder, before any predictor) handed to
+        predict_single_case_streaming(preprocessed=...) gives exactly what the predictor's own single-case path gives;
+        a failing load fails the same way."""
+        from nnunetv2.inference.predict_streaming import preprocess_single_case_in_background
+        p = self.predictor()
+        for c, r in zip(CASES, self.in_process(p)):
+            future = preprocess_single_case_in_background(c, self.model, '3d_fullres', synthetic_load)
+            data, properties, _ = future.result()
+            own, own_properties, _ = p._load_and_preprocess_single_case(synthetic_load, c)
+            np.testing.assert_array_equal(data, own)
+            self.assertEqual(properties, own_properties)
+            got = p.predict_single_case_streaming(c, synthetic_load, f'out_{c[3]}', summary_export, {'scale': 2},
+                                                  preprocessed=future)
+            self.assertSameResults([got], [r])
+        bad = (9, (20, 20, 20), (1., 1., 1.), 'bad')
+        with self.assertRaisesRegex(ValueError, 'cannot load'):
+            p.predict_single_case_streaming(bad, synthetic_load, preprocessed=preprocess_single_case_in_background(
+                bad, self.model, '3d_fullres', synthetic_load))
+        failure = p.predict_single_case_streaming(bad, synthetic_load, on_error='skip',
+                                                  preprocessed=preprocess_single_case_in_background(
+                                                      bad, self.model, '3d_fullres', synthetic_load))
+        self.assertEqual(failure.stage, 'load')
+
     def test_npy_wrappers(self):
         p = self.predictor()
         images = [_image(c[0], c[1]) for c in CASES]

@@ -613,13 +613,15 @@ class HubModel:
 
     Arguments as for `nnUNetv2_hub predict`; see resolve() for names and choose_backend() for the predictor.
     quiet (default): nnU-Net's predictors print nothing (no case names, notes or progress bars of their own).
+    prefetch: one case (a file, or one file per channel) to start loading and preprocessing as soon as the model files
+    are there, while the network is built; predict_batch of exactly this one case uses it (streaming predictor only).
     """
 
     def __init__(self, name: str, variant: Optional[str] = None, folds: Optional[Sequence[Union[int, str]]] = None,
                  device: Optional[str] = None, tta: bool = False, step_size: float = 0.5,
                  revision: Optional[str] = None, classic: bool = False, quiet: bool = True,
                  num_processes_preprocessing: int = 3, num_processes_export: int = 3,
-                 registry: str = DEFAULT_REGISTRY):
+                 registry: str = DEFAULT_REGISTRY, prefetch=None):
         import torch
         self.index = load_index(registry)
         self.record, self.variant = resolve(self.index, name, variant, revision)
@@ -640,6 +642,11 @@ class HubModel:
         self.model_dir = download(self.record, self.variant, self.folds)
         configuration = self.record['variants'][self.variant]['configuration']
         self.backend, self.backend_reason = choose_backend(self.model_dir, configuration, classic)
+        self._prefetched = None
+        if prefetch is not None and self.backend == 'streaming':
+            from nnunetv2.inference.predict_streaming import preprocess_single_case_in_background
+            files = self._files(prefetch)
+            self._prefetched = (files, preprocess_single_case_in_background(files, self.model_dir, configuration))
 
         self.device = dev = torch.device(device) if device else default_device()
         self.quiet = quiet
@@ -704,6 +711,7 @@ class HubModel:
                 'citation': citation}
 
     def close(self):
+        self._prefetched = None
         if hasattr(self.predictor, 'close'):
             self.predictor.close()
 
@@ -836,9 +844,15 @@ class HubModel:
             raise HubError('save_probabilities needs outputs')
         report = _progress_table([os.path.basename(f) for f in outputs or [c[0] for c in lists]]) if progress else None
         if self.backend == 'streaming':
+            prefetched, self._prefetched = self._prefetched, None
             with self._predictor_output():
-                results = self.predictor.predict_cases_streaming(lists, None, truncs, progress_callback=report,
-                                                                 save_probabilities=save_probabilities)
+                if prefetched is not None and lists == [prefetched[0]]:
+                    results = [self.predictor.predict_single_case_streaming(
+                        lists[0], None, None if truncs is None else truncs[0], progress_callback=report,
+                        save_probabilities=save_probabilities, preprocessed=prefetched[1])]
+                else:
+                    results = self.predictor.predict_cases_streaming(lists, None, truncs, progress_callback=report,
+                                                                     save_probabilities=save_probabilities)
             return list(outputs) if outputs is not None else results
         if truncs is None:
             results = []
@@ -936,7 +950,8 @@ def predict(name: str, inputs: Union[str, Sequence[str]], output: str, variant: 
                                               len(dataset['channel_names']), dataset['file_ending'])
     with HubModel(name, variant=variant, folds=folds, device=device, tta=tta, step_size=step_size,
                   revision=revision, classic=classic, num_processes_preprocessing=num_processes_preprocessing,
-                  num_processes_export=num_processes_segmentation_export, registry=registry) as model:
+                  num_processes_export=num_processes_segmentation_export, registry=registry,
+                  prefetch=cases[0] if len(cases) == 1 else None) as model:
         bold, width = terminal_style(sys.stderr)
         print(model.describe(bold, width, cite=False), file=sys.stderr)
         folder = (os.path.dirname(single_output) or '.') if single_output else output
