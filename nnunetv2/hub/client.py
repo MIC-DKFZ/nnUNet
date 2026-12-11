@@ -950,6 +950,6 @@ def predict(name: str, inputs: Union[str, Sequence[str]], output: str, variant: 
     record = provenance_file(output, folder=single_output is None)
     with open(record, 'w', encoding='utf-8') as f:
         json.dump(provenance, f, indent=1)
-    print(f'Done in {time.time() - start:.1f} s. What was run (model, settings, labels): {record}', file=sys.stderr)
     print('\n' + cite, file=sys.stderr)
+    print(f'\nDone in {time.time() - start:.1f} s. What was run (model, settings, labels): {record}', file=sys.stderr)
     return provenance
