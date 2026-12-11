@@ -270,6 +270,105 @@ class TestFloat32WorkingPrecision(unittest.TestCase):
         self.assertTrue(np.array_equal(out, expected.astype(np.int16)))
 
 
+class TestOrder3Separable(unittest.TestCase):
+    """
+    spline_resampling.resize_order3 replaces skimage's resize(order=3, mode='edge', anti_aliasing=False) for float32
+    images and must give the same float32 values bit for bit. It relies on scipy's prepadding (12 voxels, edge), its
+    grid_mode coordinates and weights, and, for voxels whose float64 value is close to a float32 rounding midpoint,
+    on summing in scipy's order. If a scipy or skimage update changes any of that, these fail.
+    """
+
+    SHAPES = [((20, 30, 40), (33, 17, 40)),   # up, down, unchanged
+              ((1, 50, 60), (1, 71, 31)),     # a 1-voxel axis
+              ((5, 1, 7), (9, 3, 2)),          # growing out of 1 voxel, shrinking hard
+              ((9, 13), (1, 40)),              # shrinking to 1 voxel
+              ((64, 64), (101, 37)),           # 2D, as the separate-z path calls it
+              ((17, 19, 23), (17, 19, 23)),    # same shape: still interpolated, not copied
+              ((7,), (19,)),
+              ((3, 4, 5, 6), (5, 3, 8, 6)),
+              ((6, 40, 40), (6, 97, 97))]      # large factor
+
+    @staticmethod
+    def _images(shape, rng):
+        noise = rng.standard_normal(shape)
+        yield (noise * 400 + 40).astype(np.float32)                                 # CT-like HU range
+        yield (np.cumsum(noise, axis=-1) / 10).astype(np.float32)                    # z-scored, smooth, near 0
+        yield (noise * 1e-3).astype(np.float32)                                     # tiny values
+        yield np.round(noise * 3).astype(np.float32)                                # few integer values
+        yield np.full(shape, 2.5, dtype=np.float32)                                 # constant
+
+    def test_matches_skimage(self):
+        from nnunetv2.preprocessing.resampling.spline_resampling import resize_order3
+        rng = np.random.default_rng(0)
+        for shape, new_shape in self.SHAPES:
+            for i, image in enumerate(self._images(shape, rng)):
+                expected = resize(image, new_shape, 3, mode='edge', anti_aliasing=False)
+                got = resize_order3(image, new_shape)
+                self.assertEqual(got.dtype, np.float32)
+                np.testing.assert_array_equal(got, expected, err_msg=f'{shape} -> {new_shape}, image {i}')
+
+    def test_scipy_sum_is_scipys_float64_bit_for_bit(self):
+        """The fallback for rounding ties must reproduce scipy's double result exactly (its summation order)."""
+        import scipy.ndimage as ndi
+        from nnunetv2.preprocessing.resampling import spline_resampling as sr
+        rng = np.random.default_rng(1)
+        for shape, new_shape in self.SHAPES:
+            if shape == new_shape:  # scipy may return the image unchanged then, without summing (gh-20999)
+                continue
+            image = (rng.standard_normal(shape) * 300).astype(np.float32)
+            expected = ndi.zoom(image, [o / i for o, i in zip(new_shape, shape)], order=3, mode='nearest',
+                                grid_mode=True, output=np.float64)
+            coef = ndi.spline_filter(np.pad(image, sr.SCIPY_PREPAD, mode='edge'), 3, output=np.float64,
+                                     mode='nearest')
+            tables = [sr._axis_weights(i, o) for i, o in zip(shape, new_shape)]
+            positions = tuple(p.ravel() for p in np.indices(new_shape))
+            got = sr._scipy_sum(coef, tables, positions).reshape(new_shape)
+            self.assertTrue(np.array_equal(got, expected), f'{shape} -> {new_shape}')
+
+    def test_rounding_ties_go_through_scipys_order(self):
+        """With a huge tolerance most voxels count as ties and are recomputed; the result must not change."""
+        from unittest import mock
+        from nnunetv2.preprocessing.resampling import spline_resampling as sr
+        rng = np.random.default_rng(2)
+        image = (rng.standard_normal((12, 20, 16)) * 100).astype(np.float32)
+        expected = resize(image, (17, 9, 30), 3, mode='edge', anti_aliasing=False)
+        recomputed = []
+        original = sr._scipy_sum
+
+        def counting(*args):
+            values = original(*args)
+            recomputed.append(len(values))
+            return values
+        with mock.patch.object(sr, 'TOLERANCE', 2.0 ** -10), mock.patch.object(sr, '_scipy_sum', counting), \
+                mock.patch.object(sr, 'CHUNK_BYTES', 1 << 14):  # several chunks
+            got = sr.resize_order3(image, (17, 9, 30))
+        self.assertGreater(sum(recomputed), expected.size // 2)
+        self.assertGreater(len(recomputed), 1)
+        np.testing.assert_array_equal(got, expected)
+
+    def test_non_finite_values_fall_back_to_skimage(self):
+        from nnunetv2.preprocessing.resampling.spline_resampling import resize_order3
+        image = np.random.default_rng(3).standard_normal((6, 7, 8)).astype(np.float32)
+        image[2, 3, 4] = np.nan
+        np.testing.assert_array_equal(resize_order3(image, (9, 5, 8)),
+                                      resize(image, (9, 5, 8), 3, mode='edge', anti_aliasing=False))
+
+    def test_resample_data_or_seg_matches_skimage(self):
+        """The default resampling with its order 3 data path, against the same function on skimage's resize."""
+        from unittest import mock
+        from nnunetv2.preprocessing.resampling import default_resampling as dr
+        rng = np.random.default_rng(4)
+        data = (rng.standard_normal((2, 9, 30, 26)) * 50).astype(np.float32)
+        skimage_only = lambda image, new_shape, order: resize(image, new_shape, order, mode='edge',
+                                                              anti_aliasing=False)
+        for kwargs in ({'do_separate_z': False}, {'do_separate_z': True, 'axis': 0, 'order_z': 0},
+                       {'do_separate_z': True, 'axis': 2, 'order_z': 0}):
+            got = dr.resample_data_or_seg(data, [14, 41, 19], is_seg=False, order=3, **kwargs)
+            with mock.patch.object(dr, '_resize_data', skimage_only):
+                expected = dr.resample_data_or_seg(data, [14, 41, 19], is_seg=False, order=3, **kwargs)
+            np.testing.assert_array_equal(got, expected, err_msg=str(kwargs))
+
+
 class TestSegResamplingTorch(unittest.TestCase):
     """
     resample_torch_simple has two seg implementations - the default one, which builds an

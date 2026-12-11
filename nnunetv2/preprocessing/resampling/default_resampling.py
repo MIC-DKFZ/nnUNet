@@ -10,6 +10,17 @@ from skimage.transform import resize
 from nnunetv2.configuration import ANISO_THRESHOLD
 from nnunetv2.preprocessing.resampling.seg_corner_resampling import resize_segmentation_corners, \
     resize_segmentation_supported
+from nnunetv2.preprocessing.resampling.spline_resampling import resize_order3
+
+
+def _resize_data(image: np.ndarray, new_shape, order: int):
+    """
+    skimage's resize(image, new_shape, order, mode='edge', anti_aliasing=False). Order 3 on float32 (what the plans
+    use for images) goes through spline_resampling, which computes the same values several times faster.
+    """
+    if order == 3 and image.dtype == np.float32 and image.size > 0:
+        return resize_order3(image, new_shape)
+    return resize(image, new_shape, order, mode='edge', anti_aliasing=False)
 
 
 def _resize_segmentation(segmentation: np.ndarray, new_shape, order: int, *, seg_tiebreak: str = 'nearest'):
@@ -165,8 +176,8 @@ def resample_data_or_seg(data: np.ndarray, new_shape: Union[Tuple[float, ...], L
         resize_fn = _resize_segmentation
         kwargs = {'seg_tiebreak': seg_tiebreak}
     else:
-        resize_fn = resize
-        kwargs = {'mode': 'edge', 'anti_aliasing': False}
+        resize_fn = _resize_data
+        kwargs = {}
     shape = np.array(data[0].shape)
     new_shape = np.array(new_shape)
     if dtype_out is None:
