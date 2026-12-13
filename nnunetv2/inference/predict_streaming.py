@@ -107,7 +107,7 @@ AUTO_COMPILE_MAX_CASES = 4
 # printed by nnUNetv2_predict_streaming and written to the training log by streaming validation
 STREAMING_CITATION = ("Isensee, F., Wasserthal, J., Shiyam Sundar, L. K., Rokuss, M., Langenberg, M., "
                       "Ulrich Harsy, C., Happold, S. M., & Maier-Hein, K. H. (2026). Segment Everything, Materialize "
-                      "Nothing: Exact Streaming Inference for Many-Class 3D Segmentation. arXiv:XXXX.XXXXX.")
+                      "Nothing: Exact Streaming Inference for Many-Class 3D Segmentation. arXiv:2611.27630.")
 
 
 def _ring_segments(start: int, stop: int, capacity: int) -> List[Tuple[int, int, int, int]]:
