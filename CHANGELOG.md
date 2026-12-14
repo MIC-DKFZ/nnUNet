@@ -178,6 +178,9 @@ The dates are the dates of the release tags.
   when training on thin 3D patches. batchgeneratorsv2 0.3.8 avoids the oneMKL FFT problem behind this.
 - The dataset fingerprint counted voxels with the ignore label as foreground in the intensity statistics. This changes
   the CT normalization of datasets with an ignore label.
+- In region-based training with an ignore label, the BCE term of the loss was multiplied by the number of regions
+  (GitHub issue #3106). It is now the mean over the voxels that are not ignored, as without an ignore label. This changes
+  training of such datasets. To keep the old weighting, set `weight_ce` of `DC_and_BCE_loss` to the number of regions.
 - DDP training without deep supervision crashed in the first epoch.
 - DDP training hung or aborted with batch Dice when the batch size was not divisible by the number of GPUs. Batch Dice
   is used by every 2d configuration.

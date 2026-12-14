@@ -98,7 +98,11 @@ class DC_and_BCE_loss(nn.Module):
         dc_loss = self.dc(net_output, target_regions, loss_mask=mask)
         target_regions = target_regions.float()
         if mask is not None:
-            ce_loss = (self.ce(net_output, target_regions) * mask).sum() / torch.clip(mask.sum(), min=1e-8)
+            # the mask has one channel and is broadcast over all regions, so normalize by the number of unmasked
+            # elements (voxels x regions). This is the mean over the unmasked elements, the same as without an
+            # ignore label when nothing is ignored
+            ce_loss = (self.ce(net_output, target_regions) * mask).sum() / \
+                      torch.clip(mask.sum() * target_regions.shape[1], min=1e-8)
         else:
             ce_loss = self.ce(net_output, target_regions)
         result = self.weight_ce * ce_loss + self.weight_dice * dc_loss
