@@ -285,19 +285,23 @@ class TestFeatureRingCUDA(_Base):
 
     @unittest.skipUnless(KERNELS, 'CUDA + Triton')
     def test_regions_fused_emit_matches_torch_path(self):
+        """The fused feature emit (output layer inside the kernel) gives exactly the torch emit's segmentation where
+        the kernels are available (the torch emit then applies the layer with head_apply, the same order of fused
+        multiply-adds; it runs whenever probabilities are exported), and the torch-only path's up to rounding."""
         make = partial(_predictor, self.DEV, num_classes=6, regions=(3, 1, 4, 1, 5, 2))
         data, props = _case(*GEOMETRIES[0][:2])
         segs = []
-        for kernels in (False, True):
+        for kernels, writer in ((False, None), (True, mock.MagicMock()), (True, None)):
             p = make()
             p._use_triton_kernels = kernels
             p._prepare_standalone_inference()
             self.assertIsNotNone(p._detached_head)
-            with mock.patch.object(sk, 'emit_regions', wraps=sk.emit_regions) as emit:
-                segs.append(p._predict_and_export_streaming(data, props))
-            self.assertEqual(emit.call_count > 0, kernels)
+            with mock.patch.object(sk, 'emit_features', wraps=sk.emit_features) as emit:
+                segs.append(p._predict_and_export_streaming(data, props, probability_writer=writer))
+            self.assertEqual(emit.call_count > 0, kernels and writer is None)
         self.assertGreater(len(np.unique(segs[0])), 3)
-        np.testing.assert_array_equal(segs[1], segs[0])
+        np.testing.assert_array_equal(segs[2], segs[1])
+        self.assertSameSegmentation(segs[2], segs[0], 0.998)
 
     @unittest.skipUnless(KERNELS, 'CUDA + Triton')
     def test_fused_kernels_used(self):
@@ -306,14 +310,15 @@ class TestFeatureRingCUDA(_Base):
         data, props = _case(*GEOMETRIES[0][:2])
         for dt in (torch.float16, torch.float32):
             with self.subTest(ring_dtype=dt), \
-                    mock.patch.object(sk, 'emit_argmax', wraps=sk.emit_argmax) as emit, \
+                    mock.patch.object(sk, 'emit_features', wraps=sk.emit_features) as emit, \
                     mock.patch.object(sk, 'accumulate_', wraps=sk.accumulate_) as acc:
                 p._predict_and_export_streaming(data, props, ring_dtype=dt)
                 self.assertGreater(emit.call_count, 0)
                 self.assertGreater(acc.call_count, 0)
                 self.assertEqual(acc.call_args.args[0].shape[0], FEATURES)     # one fold's block of the ring
                 self.assertEqual(acc.call_args.args[0].dtype, dt)
-                self.assertEqual(emit.call_args.args[0].dtype, torch.float32)  # logits of the slice, fp32
+                self.assertEqual(emit.call_args.args[0].shape[0], 2 * FEATURES)  # both folds' features
+                self.assertEqual(emit.call_args.args[0].dtype, dt)              # straight from the ring
 
     @unittest.skipUnless(KERNELS, 'CUDA + Triton')
     def test_compile(self):

@@ -1306,7 +1306,8 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         self.network = self.network.to(device).eval()
         num_folds = len(self.list_of_parameters)
         # feature ring (detach_head): the network returns its last features, the ring holds one block of them per fold
-        # and the output layers are applied per finished source slice (head_logits)
+        # and the stacked output layer is applied per target plane to the normalized, resampled features (linear, so
+        # equal to resampling the logits up to rounding): inside the fused emit kernel, or after the torch emit
         fr = self._detached_head
         if fr is not None and fr['network'] is not unwrap_network(self.network):
             fr = None
@@ -1410,25 +1411,6 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
                 region_labels = torch.tensor(lm.regions_class_order, dtype=torch.int32, device=device) \
                     if has_regions else None
 
-            head_cache = {}
-
-            def head_logits(src_idx_pad: int):
-                """Feature ring: (W f + b n, n) of one finished source slice in fp32 (f = weighted feature sums of all
-                folds, n = weight sum; _stacked_head), i.e. the logit ring's un-normalized slice. Cached for the (at
-                most two) slices still in use."""
-                cached = head_cache.get(src_idx_pad)
-                if cached is None:
-                    for k in [kk for kk in head_cache if kk < src_idx_pad - 1]:
-                        del head_cache[k]
-                    slot = src_idx_pad % ring_capacity
-                    f = ring[:, slot, cross0_crop, cross1_crop].float()                # (K * F, cs0, cs1)
-                    n = ring_npred[slot, cross0_crop, cross1_crop].float().contiguous()       # (cs0, cs1)
-                    with torch.autocast(device.type, enabled=False):
-                        lg = torch.mm(head_W, f.reshape(f.shape[0], -1)).view(head_W.shape[0], *n.shape)
-                    lg += head_b[:, None, None] * n
-                    cached = head_cache[src_idx_pad] = (lg, n)
-                return cached
-
             def get_inplane(src_idx_unpadded: int) -> torch.Tensor:
                 cached = inplane_cache.get(src_idx_unpadded)
                 if cached is not None:
@@ -1438,9 +1420,9 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
                     logit_slice = ring[:, slot, cross0_crop, cross1_crop]         # (C, cs0, cs1)
                     npred_slice = ring_npred[slot, cross0_crop, cross1_crop]      # (cs0, cs1)
                     normalized = (logit_slice / npred_slice).float()              # divide in ring dtype, then upcast
-                else:
-                    lg, n = head_logits(src_idx_unpadded + pad_off)
-                    normalized = lg / n
+                else:                                  # feature ring: the features, normalized in fp32
+                    normalized = ring[:, slot, cross0_crop, cross1_crop].float() / \
+                        ring_npred[slot, cross0_crop, cross1_crop].float()
                 if cross_sel is not None:
                     # separate-z axis in the cross-section: select first, then bilinear is linear along the other
                     # cross axis and an exact identity along this one (its size already is the target size)
@@ -1470,8 +1452,16 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
                             s1 = (i1 + pad_off) % ring_capacity
                             l0, l1 = ring[:, s0, cross0_crop, cross1_crop], ring[:, s1, cross0_crop, cross1_crop]
                             n0, n1 = ring_npred[s0, cross0_crop, cross1_crop], ring_npred[s1, cross0_crop, cross1_crop]
-                        else:                                            # fp32 logits of the two source slices
-                            (l0, n0), (l1, n1) = head_logits(i0 + pad_off), head_logits(i1 + pad_off)
+                        else:                                            # feature ring: the head is in the kernel
+                            s0 = (i0 + pad_off) % ring_capacity
+                            s1 = (i1 + pad_off) % ring_capacity
+                            _sk.emit_features(ring[:, s0, cross0_crop, cross1_crop],
+                                              ring[:, s1, cross0_crop, cross1_crop],
+                                              ring_npred[s0, cross0_crop, cross1_crop],
+                                              ring_npred[s1, cross0_crop, cross1_crop], head_W, head_b, w, i1 != i0,
+                                              tab_c0, tab_c1, out_seg_canonical[j], region_labels)
+                            j += 1
+                            continue
                         if region_labels is None:
                             _sk.emit_argmax(l0, l1, n0, n1, w, i1 != i0, tab_c0, tab_c1, out_seg_canonical[j])
                         else:
@@ -1482,6 +1472,13 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
                     sl0 = get_inplane(i0)
                     sl1 = get_inplane(i1) if i1 != i0 else sl0
                     out_float = sl0 if i1 == i0 else (1.0 - w) * sl0 + w * sl1
+                    if fr is not None:                                   # features -> logits (linear output layer)
+                        if use_kernels:                                  # emit_features' order: same segmentation
+                            out_float = _sk.head_apply(out_float, head_W, head_b)
+                        else:
+                            with torch.autocast(device.type, enabled=False):
+                                out_float = torch.mm(head_W, out_float.reshape(out_float.shape[0], -1)).view(
+                                    head_W.shape[0], *out_float.shape[1:]) + head_b[:, None, None]
                     out_seg_canonical[j] = self._reduce_to_seg(out_float, out_torch_dtype)
                     if probability_writer is not None:
                         probability_writer.put(j, out_float)
@@ -1558,7 +1555,7 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
                       f'{torch.cuda.max_memory_allocated(device) / 1024 ** 3:.3f} GB')
 
             # no empty_cache per case: the next case reuses the cached blocks (_cache_emptied_after)
-            del ring, ring_npred, inplane_cache, head_cache, data
+            del ring, ring_npred, inplane_cache, data
 
         # ---- back to xyz order, revert cropping, revert transpose ----
         seg_xyz = np.transpose(out_seg_canonical.cpu().numpy(), inv_perm)         # (tx, ty, tz) == target_shape
