@@ -4,8 +4,10 @@ nnUNetPredictorStreaming: the ring size, the fused Triton kernels and the standa
 - The ring of patch + 1 slices gives the same segmentation as a much larger ring (CPU and CUDA).
 - The fused kernels (accumulate, emit) reproduce the torch path bit for bit, kernel by kernel and end to end on a
   small random network, for an fp16 and an fp32 ring (CUDA + Triton only), for softmax (argmax) and region-based
-  (ordered threshold) models; kernels_selftest rejects a kernel that is off by one rounding, a wrong region rule or
-  one that raises, and the predictor then keeps the torch path.
+  (ordered threshold) models; accumulate for every slab axis (rows and tiles kernel) and ring-wrap segments; the
+  emit's divide-free normalisation equals the IEEE division for every pair of fp16 numbers; kernels_selftest rejects
+  a kernel that is off by one rounding, a wrong region rule or one that raises, and the predictor then keeps the
+  torch path.
 - resolve_compile's precedence (explicit request > nnUNet_compile > available) and set_default_inductor_cache_dir.
 """
 import os
@@ -23,7 +25,8 @@ from nnunetv2.preprocessing.resampling.resample_torch import resample_torch_forn
 from functools import partial
 
 try:
-    import triton  # noqa: F401
+    import triton
+    import triton.language as tl
     from nnunetv2.inference import streaming_kernels as sk
 except ImportError:
     sk = None
@@ -161,6 +164,23 @@ class TestRingAndKernelsEndToEnd(unittest.TestCase):
             _run(p, data, props, margin=-4, kernels=False)
 
 
+if sk is not None:
+    @triton.jit
+    def _norm_mismatches(v_ptr, n_ptr, cnt_ptr, NV, NN, BV: tl.constexpr, BN: tl.constexpr, ROUND16: tl.constexpr):
+        """Counts pairs (value, npred) where the kernels' _norm differs bitwise from the IEEE divide (as torch)."""
+        iv = tl.program_id(0) * BV + tl.arange(0, BV)
+        jn = tl.program_id(1) * BN + tl.arange(0, BN)
+        m = (iv < NV)[:, None] & (jn < NN)[None, :]
+        v = tl.load(v_ptr + iv, mask=iv < NV, other=0.).to(tl.float32)[:, None]
+        n = tl.load(n_ptr + jn, mask=jn < NN, other=1.).to(tl.float32)[None, :]
+        q = sk._norm(v, n, sk._recip(n, True), True, ROUND16)
+        ref = tl.math.div_rn(v, n)
+        if ROUND16:
+            ref = ref.to(tl.float16).to(tl.float32)
+        bad = (q.to(tl.int32, bitcast=True) != ref.to(tl.int32, bitcast=True)) & m
+        tl.atomic_add(cnt_ptr, tl.sum(tl.sum(bad.to(tl.int32), 1), 0))
+
+
 def _torch_emit(l0, l1, n0, n1, w, size):
     b0 = F.interpolate((l0 / n0).float()[None], size=size, mode='bilinear', align_corners=False)[0]
     b1 = F.interpolate((l1 / n1).float()[None], size=size, mode='bilinear', align_corners=False)[0]
@@ -175,17 +195,36 @@ class TestKernels(unittest.TestCase):
                 self._accumulate_bitwise(dt)
 
     def _accumulate_bitwise(self, ring_dtype):
+        # the predictor's permutations (slab axis a first; a = 2 leaves pred's last axis strided: tiles kernel), the
+        # whole patch and a ring-wrap segment of it, the Gaussian permuted contiguous (as the predictor) or as a view
         g = torch.Generator(device='cuda').manual_seed(0)
         ring = (torch.randn(5, 30, 40, 50, device='cuda', generator=g) * 3).to(ring_dtype)
-        for perm in ((0, 1, 2), (1, 0, 2)):
-            pred = (torch.randn(5, 12, 16, 20, device='cuda', generator=g) * 5).half().permute(0, *[1 + i for i in perm])
-            gauss = (torch.rand(12, 16, 20, device='cuda', generator=g) * 10).half().permute(*perm)
-            sl = (slice(None), slice(3, 3 + pred.shape[1]), slice(5, 5 + pred.shape[2]), slice(7, 7 + pred.shape[3]))
-            ref = ring.clone()
-            ref[sl] += pred.clone() * gauss
-            out = ring.clone()
-            sk.accumulate_(out[sl], pred, gauss)
-            self.assertTrue(torch.equal(out, ref), perm)
+        for perm in ((0, 1, 2), (1, 0, 2), (2, 0, 1)):
+            for seg, contiguous_gauss in ((slice(None), True), (slice(5, None), False), (slice(0, 7), True)):
+                pred = (torch.randn(5, 12, 16, 20, device='cuda', generator=g) * 5).half().permute(
+                    0, *[1 + i for i in perm])[:, seg]
+                gauss = (torch.rand(12, 16, 20, device='cuda', generator=g) * 10).half().permute(*perm)
+                gauss = (gauss.contiguous() if contiguous_gauss else gauss)[seg]
+                sl = (slice(None), slice(3, 3 + pred.shape[1]), slice(5, 5 + pred.shape[2]),
+                      slice(7, 7 + pred.shape[3]))
+                ref = ring.clone()
+                ref[sl] += pred.clone() * gauss
+                out = ring.clone()
+                sk.accumulate_(out[sl], pred, gauss)
+                self.assertTrue(torch.equal(out, ref), (perm, seg, contiguous_gauss))
+
+    def test_norm_matches_ieee_division(self):
+        # every finite fp16 value (both zeros included) against every positive finite fp16 npred: 2.0e9 pairs, with the
+        # quotient rounded to fp16 (fp16 logit ring) and kept in fp32 (fp16 feature ring)
+        allh = torch.arange(1 << 16, dtype=torch.int32, device='cuda').to(torch.int16).view(torch.float16)
+        values = allh[torch.isfinite(allh)].contiguous()
+        npred = values[values > 0].contiguous()
+        for round16 in (True, False):
+            cnt = torch.zeros(1, dtype=torch.int32, device='cuda')
+            grid = (triton.cdiv(values.numel(), 64), triton.cdiv(npred.numel(), 128))
+            _norm_mismatches[grid](values, npred, cnt, values.numel(), npred.numel(), BV=64, BN=128, ROUND16=round16,
+                                   enable_fp_fusion=False)
+            self.assertEqual(int(cnt.item()), 0, f'round16={round16}')
 
     def test_emit_bitwise_values(self):
         for dt in RING_DTYPES:

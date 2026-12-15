@@ -8,8 +8,13 @@ Tests: nnunetv2/tests/test_predict_streaming_kernels.py.
 
 accumulate_: ring_slice += pred * gaussian in one pass instead of two, with torch's roundings: round16(pred * g)
     (pred and g are fp16), then ring + . rounded to the ring dtype -> identical to `pred.mul_(g); ring_slice += pred`.
+    pred is read through its strides (a permuted network output, a ring-wrap segment of it), not copied first. When
+    its last axis is not the unit-stride one (slab axis = the last xyz axis), the kernel works on (slab, last) tiles,
+    so that both the pred loads and the ring stores are coalesced.
 emit_argmax: one target plane straight from the ring, the torch emit's arithmetic operation for operation:
-    normalisation in the ring dtype (IEEE fp32 divide, rounded to fp16 for an fp16 ring), bilinear per source slice
+    normalisation in the ring dtype (IEEE fp32 divide, rounded to fp16 for an fp16 ring; with fp16 inputs the kernels
+    get the same quotient from one reciprocal per voxel and a multiply plus a correction step per channel, see
+    _norm), bilinear per source slice
     with ATen's coordinate rule and the fma contraction nvcc applied when it compiled ATen's upsample_bilinear2d, slab
     blend with float32(1 - w), and the first-maximum argmax as a running max over channels -> uint8/int16 labels.
     Nothing C-sized exists at output resolution (the torch path holds ~3 (C, target cross-section) fp32 planes). The
@@ -31,34 +36,54 @@ from torch.cuda import device as cuda_device
 
 
 @triton.jit
-def _accumulate_kernel(ring_ptr, pred_ptr, g_ptr, rs_c, rs_z, rs_y, n_zy, P1: tl.constexpr, P2: tl.constexpr,
-                       BLOCK: tl.constexpr):
+def _accumulate_rows(ring, pred, g, x, m, c, z, y, rs_c, rs_z, rs_y, ps_c, ps_z, ps_y, ps_x, gs_z, gs_y, gs_x):
+    p = tl.load(pred + c * ps_c + z * ps_z + y * ps_y + x * ps_x, mask=m).to(tl.float32)
+    gv = tl.load(g + z * gs_z + y * gs_y + x * gs_x, mask=m).to(tl.float32)
+    prod = (p * gv).to(tl.float16).to(tl.float32)
+    off = c * rs_c + z * rs_z + y * rs_y + x
+    r = tl.load(ring + off, mask=m).to(tl.float32)
+    tl.store(ring + off, (r + prod).to(ring.dtype.element_ty), mask=m)          # fp16 ring: round; fp32: as is
+
+
+@triton.jit
+def _accumulate_kernel(ring_ptr, pred_ptr, g_ptr, rs_c, rs_z, rs_y, ps_c, ps_z, ps_y, ps_x, gs_z, gs_y, gs_x, n_zy,
+                       P1: tl.constexpr, P2: tl.constexpr, BLOCK: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)         # one (channel, z, y) row of the patch; int64: rings exceed 2^31
     c = row // n_zy
     zy = row % n_zy
     z = zy // P1
     y = zy % P1
     x = tl.arange(0, BLOCK)
-    m = x < P2
-    p = tl.load(pred_ptr + row * P2 + x, mask=m).to(tl.float32)
-    gv = tl.load(g_ptr + zy * P2 + x, mask=m).to(tl.float32)
-    prod = (p * gv).to(tl.float16).to(tl.float32)
-    off = c * rs_c + z * rs_z + y * rs_y + x
-    r = tl.load(ring_ptr + off, mask=m).to(tl.float32)
-    tl.store(ring_ptr + off, (r + prod).to(ring_ptr.dtype.element_ty), mask=m)     # fp16 ring: round; fp32: as is
+    _accumulate_rows(ring_ptr, pred_ptr, g_ptr, x, x < P2, c, z, y, rs_c, rs_z, rs_y, ps_c, ps_z, ps_y, ps_x, gs_z,
+                     gs_y, gs_x)
+
+
+@triton.jit
+def _accumulate_tiles_kernel(ring_ptr, pred_ptr, g_ptr, rs_c, rs_z, rs_y, ps_c, ps_z, ps_y, ps_x, gs_z, gs_y, gs_x,
+                             P0, P1, P2, BZ: tl.constexpr, BX: tl.constexpr):
+    cy = tl.program_id(0).to(tl.int64)          # one (channel, y) pair, a (BZ, BX) tile of its (z, x) plane
+    c = cy // P1
+    y = cy % P1
+    z = (tl.program_id(1) * BZ + tl.arange(0, BZ)).to(tl.int64)[:, None]
+    x = (tl.program_id(2) * BX + tl.arange(0, BX))[None, :]
+    _accumulate_rows(ring_ptr, pred_ptr, g_ptr, x, (z < P0) & (x < P2), c, z, y, rs_c, rs_z, rs_y, ps_c, ps_z, ps_y,
+                     ps_x, gs_z, gs_y, gs_x)
 
 
 def accumulate_(ring_slice: torch.Tensor, pred: torch.Tensor, gaussian: torch.Tensor):
-    """ring_slice (C, a, b, c) fp16 or fp32 view with unit last stride; pred (C, a, b, c) and gaussian (a, b, c) fp16."""
+    """ring_slice (C, a, b, c) fp16 or fp32 view with unit last stride; pred (C, a, b, c) and gaussian (a, b, c) fp16
+    views with any strides (read in place, no copies)."""
     C, P0, P1, P2 = pred.shape
-    pred = pred.contiguous()
-    gaussian = gaussian.contiguous()
     assert ring_slice.stride(3) == 1 and ring_slice.dtype in (torch.float16, torch.float32)
-    assert pred.dtype == gaussian.dtype == torch.float16
+    assert pred.dtype == gaussian.dtype == torch.float16 and gaussian.shape == pred.shape[1:]
+    args = (ring_slice, pred, gaussian, *ring_slice.stride()[:3], *pred.stride(), *gaussian.stride())
     with cuda_device(ring_slice.device):             # Triton launches on the current device and its stream
-        _accumulate_kernel[(C * P0 * P1,)](ring_slice, pred, gaussian, ring_slice.stride(0), ring_slice.stride(1),
-                                           ring_slice.stride(2), P0 * P1, P1=P1, P2=P2,
-                                           BLOCK=triton.next_power_of_2(P2), enable_fp_fusion=False)
+        if pred.stride(3) == 1 or P2 == 1:           # rows along the last axis are contiguous in pred and ring
+            _accumulate_kernel[(C * P0 * P1,)](*args, P0 * P1, P1=P1, P2=P2, BLOCK=triton.next_power_of_2(P2),
+                                               enable_fp_fusion=False)
+        else:                                        # (z, x) tiles: Triton transposes between pred and ring layouts
+            grid = (C * P1, triton.cdiv(P0, 64), triton.cdiv(P2, 128))
+            _accumulate_tiles_kernel[grid](*args, P0, P1, P2, BZ=64, BX=128, num_warps=8, enable_fp_fusion=False)
 
 
 def bilinear_tables(src_len: int, dst_len: int, device, select: torch.Tensor = None):
@@ -80,22 +105,42 @@ def bilinear_tables(src_len: int, dst_len: int, device, select: torch.Tensor = N
 
 
 @triton.jit
-def _norm(logit, npred, RING_FP16: tl.constexpr):
-    """torch's division in the ring dtype: IEEE fp32 divide, rounded to fp16 for an fp16 ring."""
-    q = tl.math.div_rn(logit, npred)
-    if RING_FP16:
+def _recip(npred, FP16_IN: tl.constexpr):
+    """The correctly rounded 1 / npred that _norm needs for fp16 inputs; computed once per voxel, not per channel."""
+    if FP16_IN:
+        return tl.math.div_rn(1.0, npred)
+    return npred
+
+
+@triton.jit
+def _norm(value, npred, rcp, FP16_IN: tl.constexpr, ROUND16: tl.constexpr):
+    """torch's division: the IEEE fp32 quotient value / npred, rounded to fp16 if ROUND16 (an fp16 logit ring).
+    FP16_IN (value and npred are fp16 numbers): the same quotient without a divide per channel. q0 = value * rcp with
+    rcp = RN(1 / npred), then one correction step (Markstein): the remainder value - q0 * npred is exact as an fma, and
+    q0 + remainder * rcp rounds to the correctly rounded quotient. Checked bitwise against the IEEE divide for every
+    fp16 value and every positive fp16 npred, fp32 and fp16-rounded results (test_norm_matches_ieee_division). A zero
+    remainder keeps q0 (exact; this also keeps the sign of -0). fp32 inputs keep the divide: their range is not
+    bounded, and the remainder can underflow for tiny values."""
+    if FP16_IN:
+        q0 = value * rcp
+        rem = tl.fma(-q0, npred, value)
+        q = tl.where(rem == 0., q0, tl.fma(rem, rcp, q0))
+    else:
+        q = tl.math.div_rn(value, npred)
+    if ROUND16:
         q = q.to(tl.float16).to(tl.float32)
     return q
 
 
 @triton.jit
-def _bilinear_norm(lp, np_, base, oaa, oab, oba, obb, naa, nab, nba, nbb, m, h0, h1, w0, w1, RING_FP16: tl.constexpr):
-    """One channel of one source slice: normalisation as torch's division in the ring dtype, then ATen's bilinear
-    expression with nvcc's contraction: fma(h0, fma(w0, a, w1*b), h1*fma(w0, c, w1*d))."""
-    a = _norm(tl.load(lp + base + oaa, mask=m, other=0.).to(tl.float32), naa, RING_FP16)
-    b = _norm(tl.load(lp + base + oab, mask=m, other=0.).to(tl.float32), nab, RING_FP16)
-    c = _norm(tl.load(lp + base + oba, mask=m, other=0.).to(tl.float32), nba, RING_FP16)
-    d = _norm(tl.load(lp + base + obb, mask=m, other=0.).to(tl.float32), nbb, RING_FP16)
+def _bilinear_norm(lp, base, oaa, oab, oba, obb, naa, nab, nba, nbb, raa, rab, rba, rbb, m, h0, h1, w0, w1,
+                   FP16_IN: tl.constexpr, ROUND16: tl.constexpr):
+    """One channel of one source slice: normalisation as torch's division (_norm), then ATen's bilinear expression
+    with nvcc's contraction: fma(h0, fma(w0, a, w1*b), h1*fma(w0, c, w1*d))."""
+    a = _norm(tl.load(lp + base + oaa, mask=m, other=0.).to(tl.float32), naa, raa, FP16_IN, ROUND16)
+    b = _norm(tl.load(lp + base + oab, mask=m, other=0.).to(tl.float32), nab, rab, FP16_IN, ROUND16)
+    c = _norm(tl.load(lp + base + oba, mask=m, other=0.).to(tl.float32), nba, rba, FP16_IN, ROUND16)
+    d = _norm(tl.load(lp + base + obb, mask=m, other=0.).to(tl.float32), nbb, rbb, FP16_IN, ROUND16)
     return tl.fma(h0, tl.fma(w0, a, w1 * b), h1 * tl.fma(w0, c, w1 * d))
 
 
@@ -126,15 +171,19 @@ def _emit_kernel(l0_ptr, l1_ptr, n0_ptr, n1_ptr, out_ptr, best_ptr, lab_ptr, a0_
     n1ab = tl.load(n1_ptr + ya * ns_y + xb, mask=m, other=1.).to(tl.float32)
     n1ba = tl.load(n1_ptr + yb * ns_y + xa, mask=m, other=1.).to(tl.float32)
     n1bb = tl.load(n1_ptr + yb * ns_y + xb, mask=m, other=1.).to(tl.float32)
+    r0aa, r0ab = _recip(n0aa, RING_FP16), _recip(n0ab, RING_FP16)    # per voxel, shared by all channels
+    r0ba, r0bb = _recip(n0ba, RING_FP16), _recip(n0bb, RING_FP16)
+    r1aa, r1ab = _recip(n1aa, RING_FP16), _recip(n1ab, RING_FP16)
+    r1ba, r1bb = _recip(n1ba, RING_FP16), _recip(n1bb, RING_FP16)
     best = tl.full([BLOCK], float('-inf'), tl.float32)
     arg = tl.zeros([BLOCK], tl.int32)
     for c in range(0, C):
         base = c.to(tl.int64) * ls_c            # ring channel stride * C can exceed 2^31 (126 classes, large images)
-        v = _bilinear_norm(l0_ptr, n0_ptr, base, oaa, oab, oba, obb, n0aa, n0ab, n0ba, n0bb, m, h0, h1, w0, w1,
-                           RING_FP16)
+        v = _bilinear_norm(l0_ptr, base, oaa, oab, oba, obb, n0aa, n0ab, n0ba, n0bb, r0aa, r0ab, r0ba, r0bb, m, h0,
+                           h1, w0, w1, RING_FP16, RING_FP16)
         if BLEND:                               # torch: (1 - w) * sl0 + w * sl1, three separately rounded ops
-            v1 = _bilinear_norm(l1_ptr, n1_ptr, base, oaa, oab, oba, obb, n1aa, n1ab, n1ba, n1bb, m, h0, h1, w0, w1,
-                                RING_FP16)
+            v1 = _bilinear_norm(l1_ptr, base, oaa, oab, oba, obb, n1aa, n1ab, n1ba, n1bb, r1aa, r1ab, r1ba, r1bb, m,
+                                h0, h1, w0, w1, RING_FP16, RING_FP16)
             v = wc * v + w * v1
         if REGIONS:                             # torch: seg[v > 0] = label, region by region (the last one wins)
             arg = tl.where(v > 0., tl.load(lab_ptr + c), arg)
@@ -208,7 +257,8 @@ def _argmax_or_regions(acc, cc, mc, lab_ptr, m, REGIONS: tl.constexpr):
 @triton.jit
 def _emit_feat_kernel(f0_ptr, f1_ptr, n0_ptr, n1_ptr, w_ptr, b_ptr, out_ptr, best_ptr, lab_ptr, a0_ptr, a1_ptr, al_ptr,
                       b0_ptr, b1_ptr, bl_ptr, w, wc, KF, C, fs_c, fs_y, ns_y, T1, BLOCK: tl.constexpr,
-                      CP: tl.constexpr, BLEND: tl.constexpr, STORE_BEST: tl.constexpr, REGIONS: tl.constexpr):
+                      CP: tl.constexpr, BLEND: tl.constexpr, STORE_BEST: tl.constexpr, REGIONS: tl.constexpr,
+                      FP16_IN: tl.constexpr):
     t0 = tl.program_id(0)
     t1 = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     m = t1 < T1
@@ -237,15 +287,22 @@ def _emit_feat_kernel(f0_ptr, f1_ptr, n0_ptr, n1_ptr, w_ptr, b_ptr, out_ptr, bes
         n1ab = tl.load(n1_ptr + ya * ns_y + xb, mask=m, other=1.).to(tl.float32)
         n1ba = tl.load(n1_ptr + yb * ns_y + xa, mask=m, other=1.).to(tl.float32)
         n1bb = tl.load(n1_ptr + yb * ns_y + xb, mask=m, other=1.).to(tl.float32)
+    r0aa, r0ab = _recip(n0aa, FP16_IN), _recip(n0ab, FP16_IN)        # per voxel, shared by all features
+    r0ba, r0bb = _recip(n0ba, FP16_IN), _recip(n0bb, FP16_IN)
+    r1aa, r1ab, r1ba, r1bb = r0aa, r0ab, r0ba, r0bb
+    if BLEND:
+        r1aa, r1ab = _recip(n1aa, FP16_IN), _recip(n1ab, FP16_IN)
+        r1ba, r1bb = _recip(n1ba, FP16_IN), _recip(n1bb, FP16_IN)
     cc = tl.arange(0, CP)
     mc = cc < C
     acc = tl.zeros([CP, BLOCK], tl.float32) + tl.load(b_ptr + cc, mask=mc, other=0.)[:, None]
     for k in range(0, KF):
         base = k.to(tl.int64) * fs_c            # feature stride * KF can exceed 2^31 (large images)
-        u = _bilinear_norm(f0_ptr, n0_ptr, base, oaa, oab, oba, obb, n0aa, n0ab, n0ba, n0bb, m, h0, h1, w0, w1, False)
+        u = _bilinear_norm(f0_ptr, base, oaa, oab, oba, obb, n0aa, n0ab, n0ba, n0bb, r0aa, r0ab, r0ba, r0bb, m, h0,
+                           h1, w0, w1, FP16_IN, False)
         if BLEND:
-            u1 = _bilinear_norm(f1_ptr, n1_ptr, base, oaa, oab, oba, obb, n1aa, n1ab, n1ba, n1bb, m, h0, h1, w0, w1,
-                                False)
+            u1 = _bilinear_norm(f1_ptr, base, oaa, oab, oba, obb, n1aa, n1ab, n1ba, n1bb, r1aa, r1ab, r1ba, r1bb, m,
+                                h0, h1, w0, w1, FP16_IN, False)
             u = wc * u + w * u1
         acc = _head_acc(acc, w_ptr, cc, mc, KF, k, u)
     arg, best = _argmax_or_regions(acc, cc, mc, lab_ptr, m, REGIONS)
@@ -300,8 +357,8 @@ def emit_features(f0: torch.Tensor, f1: torch.Tensor, n0: torch.Tensor, n1: torc
             f0, f1, n0, n1, head_w, head_b, out, out if best is None else best,
             out if region_labels is None else region_labels, *tab0, *tab1, float(w), float(1.0 - w), KF, C,
             f0.stride(0), f0.stride(1), n0.stride(0), T1, BLOCK=block, CP=triton.next_power_of_2(C),
-            BLEND=bool(blend), STORE_BEST=best is not None, REGIONS=region_labels is not None, enable_fp_fusion=False,
-            num_warps=warps)
+            BLEND=bool(blend), STORE_BEST=best is not None, REGIONS=region_labels is not None,
+            FP16_IN=f0.dtype == torch.float16, enable_fp_fusion=False, num_warps=warps)
 
 
 def head_apply(u: torch.Tensor, head_w: torch.Tensor, head_b: torch.Tensor) -> torch.Tensor:
@@ -325,16 +382,19 @@ _SELFTEST = {}
 def _selftest_cases(device, ring_dtype):
     import torch.nn.functional as F
     g = torch.Generator(device=device).manual_seed(0)
-    # accumulate: bitwise against `pred.mul_(g); ring_slice += pred`, permuted pred included
-    ring = (torch.randn(3, 20, 24, 28, device=device, generator=g) * 3).to(ring_dtype)
-    pred = (torch.randn(3, 10, 12, 14, device=device, generator=g) * 5).half().permute(0, 2, 1, 3)
-    gauss = (torch.rand(12, 10, 14, device=device, generator=g) * 10).half()
-    sl = (slice(None), slice(2, 14), slice(3, 13), slice(4, 18))
-    ref = ring.clone()
-    ref[sl] += pred * gauss
-    accumulate_(ring[sl], pred, gauss)
-    if not torch.equal(ring, ref):
-        return False
+    # accumulate: bitwise against `pred.mul_(g); ring_slice += pred` for permuted preds (rows and tiles kernel) and a
+    # ring-wrap segment of one
+    raw = (torch.randn(3, 10, 12, 14, device=device, generator=g) * 5).half()
+    for dims, seg in (((0, 2, 1, 3), slice(None)), ((0, 3, 1, 2), slice(None)), ((0, 3, 1, 2), slice(3, 11))):
+        pred = raw.permute(*dims)[:, seg]
+        gauss = (torch.rand(*pred.shape[1:], device=device, generator=g) * 10).half()
+        ring = (torch.randn(3, 20, 24, 28, device=device, generator=g) * 3).to(ring_dtype)
+        sl = (slice(None), slice(2, 2 + pred.shape[1]), slice(3, 3 + pred.shape[2]), slice(4, 4 + pred.shape[3]))
+        ref = ring.clone()
+        ref[sl] += pred * gauss
+        accumulate_(ring[sl], pred, gauss)
+        if not torch.equal(ring, ref):
+            return False
     # emit: winning values bitwise (labels alone hide last-bit drift; they rarely flip on random data)
     for (C, S0, S1, T0, T1, w) in ((7, 61, 47, 97, 31, 0.6180339887498949), (5, 90, 64, 41, 128, 0.25)):
         n0 = (torch.rand(S0, S1, device=device, generator=g) * 30 + 1).to(ring_dtype)
