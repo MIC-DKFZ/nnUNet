@@ -200,6 +200,8 @@ The dates are the dates of the release tags.
   became a spatial axis and the spacing lost a dimension.
 - Segmentations with several channels, such as RGB PNGs, are rejected when the dataset is checked or planned. They used
   to fail only in training. The dataset integrity check also reports mismatched geometry dimensions clearly.
+- `nnUNetv2_predict` ignored `-num_parts` and `-part_id` when multiprocessing was off (`-npp 0 -nps 0`), so every part
+  predicted all cases (GitHub PR #3108). In Python, `predict_from_files` now also refuses `part_id == num_parts`.
 - The inference instructions of `nnUNetv2_find_best_configuration` were missing the command that predicts the previous
   stage of a cascade.
 - `nnUNetv2_find_best_configuration` and `nnUNetv2_export_model_to_zip` work with plans identifiers that contain `__`.
