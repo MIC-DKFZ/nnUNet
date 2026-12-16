@@ -12,10 +12,10 @@ The dates are the dates of the release tags.
 ### Requirements
 
 - Python 3.11 or newer (was 3.10). nnU-Net now requires blosc2 4.15, which has no builds for Python 3.10.
-- New dependencies are `safetensors>=0.4.0` for checkpoints, `huggingface_hub>=0.34` and `pyyaml` for the model hub,
+- New dependencies are `safetensors>=0.7.0` for checkpoints, `huggingface_hub>=0.34` and `pyyaml` for the model hub,
   and `timm>=1.0` for fine-tuning Primus models from nnssl checkpoints.
 - Higher minimum versions of `blosc2>=4.15.0`, `acvl-utils>=0.2.8`, `batchgenerators>=0.25.6` and
-  `batchgeneratorsv2>=0.3.9`.
+  `batchgeneratorsv2>=0.3.10`.
 - The `intel_macos` extra now constrains torch and numpy on macOS only. Before, resolvers that solve all extras
   together could hold torch at 2.2 on other platforms as well.
 

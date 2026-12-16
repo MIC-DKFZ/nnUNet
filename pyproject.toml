@@ -49,10 +49,10 @@ dependencies = [
     "seaborn",
     "imagecodecs",
     "yacs",
-    "batchgeneratorsv2>=0.3.9",
+    "batchgeneratorsv2>=0.3.10",
     "einops",
     "blosc2>=4.15.0",
-    "safetensors>=0.4.0",
+    "safetensors>=0.7.0",
     "huggingface_hub>=0.34",
     "pyyaml",
     "timm>=1.0"  # required by nnssl finetuning (Primus); dynamic-network-architectures declares timm unpinned, which can resolve to a version predating timm.layers
