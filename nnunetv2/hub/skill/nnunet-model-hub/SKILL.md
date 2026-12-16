@@ -7,7 +7,8 @@ description: Segment medical images (CT, MRI and other 3D or 2D modalities) with
 
 Pretrained nnU-Net models on Hugging Face. Each was trained on one public dataset and evaluated with a 5-fold
 cross-validation. Everything goes through the `nnUNetv2_hub` command, which comes with nnU-Net (check with
-`nnUNetv2_hub --help`). Models run locally; images never leave the machine.
+`nnUNetv2_hub --help`). Models run locally, and `nnUNetv2_hub` never uploads images. A PNG from `view` that you open is
+sent to your model provider, unless you run on a local model.
 
 ## 1. Find a model
 
