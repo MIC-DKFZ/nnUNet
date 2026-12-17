@@ -109,18 +109,21 @@ That matters, because how much of your job actually gets the signal differs per 
 - **`-num_gpus X`:** it does not matter which processes get the signal. The launcher passes `SIGUSR1` on to the
   workers it spawned, and the workers ignore it until their trainer is set up, so an early signal cannot kill a rank
   (it is dropped, like one that arrives during kernel compilation).
-- **`torchrun`:** it does **not** forward `SIGUSR1` to its workers. Its agent only handles the signals listed in
-  `TORCHELASTIC_SIGNALS_TO_HANDLE` (default `SIGTERM,SIGINT,SIGHUP,SIGQUIT`), and those kill the workers rather than
-  letting them stop gracefully. Signal the **workers** and not the launcher, i.e. torchrun's children:
+- **`torchrun`:** it does **not** forward `SIGUSR1` to its workers, and it dies if it receives the signal itself. The
+  workers then keep running without a launcher and never learn that they should stop. So make `torchrun` ignore the
+  signal, and pass it on to the workers, which are torchrun's children:
   ```bash
-  torchrun ... nnunetv2/run/run_training.py DATASETID CONFIGURATION FOLD &
+  (trap '' USR1; exec torchrun ... nnunetv2/run/run_training.py DATASETID CONFIGURATION FOLD) &
   TORCHRUN_PID=$!
-  trap 'pkill -USR1 -P $TORCHRUN_PID' USR1   # -P: only the children, never torchrun itself
-  wait $TORCHRUN_PID
+  trap 'pkill -USR1 -P $TORCHRUN_PID' USR1   # -P: only the children of torchrun, i.e. the workers
+  wait $TORCHRUN_PID; STATUS=$?
+  # the signal ends `wait` early. Wait again, or the job ends before the workers have written their checkpoint
+  while kill -0 $TORCHRUN_PID 2>/dev/null; do wait $TORCHRUN_PID; STATUS=$?; done
+  exit $STATUS
   ```
-  Do **not** use `pkill -USR1 -f nnunetv2/run/run_training.py`: the launcher's own command line contains the script
-  path too, so that also signals torchrun, which dies on the unhandled signal and takes the workers with it before
-  they can checkpoint. Because one rank is enough, signalling the workers on any single node is sufficient.
+  Because one rank is enough, signalling the workers on any single node is sufficient. With `srun torchrun ... &`, `$!`
+  is the process id of `srun` and not of `torchrun`. Put the lines above into a script of their own in that case, start
+  it with `srun bash SCRIPT`, and use `--signal=USR1@600` without `B:`, so that the signal goes to the job step.
 
 ---
 

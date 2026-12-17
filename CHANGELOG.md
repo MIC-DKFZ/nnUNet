@@ -119,7 +119,8 @@ The dates are the dates of the release tags.
 - The online evaluation during training no longer builds a one-hot. That one-hot needed a lot of GPU memory with many
   classes. See [online evaluation][ct-online-eval].
 - `nnUNetv2_train --c` continues from `checkpoint_best` if it has more finished epochs than `checkpoint_latest`.
-  Before, a crash could lose up to 49 epochs.
+  Before, a crash could lose up to 49 epochs. Under DDP, rank 0 chooses the checkpoint for all ranks. If a checkpoint
+  cannot be read because of a storage error, the training stops with an error.
 - `nnUNetPredictor` no longer turns on `torch.backends.cudnn.benchmark`. The first case is faster and needs less GPU
   memory. With the setting on, predictions could also differ slightly between runs. See [cudnn.benchmark][ct-cudnn].
 - `nnUNetPredictor` keeps the weights of a single model loaded between cases. See [model weights][ct-weights].
