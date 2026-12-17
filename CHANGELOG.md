@@ -107,10 +107,9 @@ The dates are the dates of the release tags.
 - **Loading a model for inference skips the random weight initialization** when the trainer builds the default network
   (its `build_network_architecture` is nnUNetTrainer's): the checkpoint replaces those weights anyway. About 0.9 s less
   per model load for a ResEnc L.
-- **Training patch placement.** Foreground patches now stay inside the case at the upper border too, as they already
-  did at the lower border. For cases that are small compared to the patch, half of the samples can now move the patch
-  by at least half its size along every axis. In 5-fold cross-validation this improved foreground Dice on ACDC and
-  Prostate. See [training patches][ct-patches].
+- **Training patch placement.** Foreground patches are now always centered on a foreground voxel and can reach past the
+  border of the case on both sides. Before, they were kept inside the case at the lower border but not at the upper one.
+  See [training patches][ct-patches].
 - With `torch.compile`, the whole compound loss is compiled instead of only its Dice part. With many classes this
   needs less GPU memory and time. The cross-entropy's `log_softmax` now runs in float32, which changes results very
   slightly. See [compound loss][ct-loss].
@@ -601,7 +600,7 @@ and to extend. See [What is different in v2?][v2-diff] and the
 [ct-sigusr1]: documentation/changes-for-custom-trainers.md#-num_gpus-x-the-launcher-passes-sigusr1-on-to-its-workers
 [ct-wandb]: documentation/changes-for-custom-trainers.md#ddp-wb-runs-on-global-rank-0-only
 [ct-pickles]: documentation/changes-for-custom-trainers.md#no-pickles-case-properties-are-json-files-older-pickles-are-loaded-restricted
-[ct-patches]: documentation/changes-for-custom-trainers.md#training-patches-of-small-cases-move-a-minimum-range-of-patch-positions-along-every-axis
+[ct-patches]: documentation/changes-for-custom-trainers.md#foreground-training-patches-are-always-centered-on-a-foreground-voxel
 [ct-pgps]: documentation/changes-for-custom-trainers.md#progressive-growing-of-patch-size-pgpsefficiencymixin-and-trainers-that-use-it
 [ct-sv]: documentation/changes-for-custom-trainers.md#streaming-final-validation-streamingvalidationmixin-and-trainers-that-use-it
 [ct-readers]: documentation/changes-for-custom-trainers.md#nifti-readers-images-already-in-memory-and-fewer-copies-of-the-image
