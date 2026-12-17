@@ -1,7 +1,8 @@
 name: Publish to PyPI
 
 # Build an sdist + wheel and upload them to PyPI whenever a version tag is
-# pushed (e.g. `git tag v2.3.0 && git push origin v2.3.0`).
+# pushed (e.g. `git tag v2.3.0 && git push origin v2.3.0`). Then create the
+# GitHub release of the tag, with the version's section of CHANGELOG.md as notes.
 #
 # The published version comes from `version` in pyproject.toml, NOT from the
 # tag. The "Verify tag matches package version" step below fails the run if the
@@ -43,6 +44,10 @@ jobs:
             exit 1
           fi
 
+      # before the upload, because a version on PyPI cannot be replaced
+      - name: Verify CHANGELOG.md has a dated section for this version
+        run: python .github/scripts/release_notes.py "$GITHUB_REF_NAME"
+
       - name: Build sdist and wheel
         run: |
           python -m pip install --upgrade pip build
@@ -57,3 +62,19 @@ jobs:
         # with:
         #   password: ${{ secrets.PYPI_API_TOKEN }}
         # ---------------------------------------------------------------------
+
+  github-release:
+    name: Create the GitHub release
+    needs: build-and-publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create the release from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "nnU-Net $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
