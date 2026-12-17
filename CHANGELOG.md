@@ -7,7 +7,7 @@ detail is in [Changes that affect custom trainers](documentation/changes-for-cus
 
 The dates are the dates of the release tags.
 
-## 2.9.0 (unreleased)
+## 2.9.0 (2026-12-17)
 
 ### Requirements
 
