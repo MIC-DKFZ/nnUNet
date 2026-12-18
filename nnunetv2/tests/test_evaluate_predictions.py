@@ -86,6 +86,13 @@ class TestConfusionMatrix(unittest.TestCase):
                 np.testing.assert_array_equal(compute_confusion_matrix(ref, pred, labels, ignore_label),
                                               brute_force_confusion_matrix(ref, pred, labels, ignore_label))
 
+    def test_nonpositive_chunk_size(self):
+        seg = np.array([0, 1])
+        for chunk_size in (0, -1):
+            with self.subTest(chunk_size=chunk_size):
+                with self.assertRaisesRegex(ValueError, 'chunk_size'):
+                    compute_confusion_matrix(seg, seg, [1], chunk_size=chunk_size)
+
     def test_chunk_boundaries(self):
         rng = np.random.default_rng(1)
         for ignore_label in [None, 6]:
