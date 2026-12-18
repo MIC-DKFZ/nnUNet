@@ -112,6 +112,8 @@ def compute_confusion_matrix(seg_ref: np.ndarray, seg_pred: np.ndarray, labels: 
     glibc's 32 MiB mmap threshold, so freed temporaries are reused for the next chunk. Larger chunks get freshly
     mapped memory for every chunk, which the kernel has to fault in and zero, and that is slower than the counting.
     """
+    if chunk_size <= 0:
+        raise ValueError('chunk_size must be positive')
     if seg_ref.shape != seg_pred.shape:
         raise ValueError(f'Shape mismatch between reference {seg_ref.shape} and prediction {seg_pred.shape}')
     labels = [int(i) for i in labels]
