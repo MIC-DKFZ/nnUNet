@@ -8,7 +8,8 @@ matrix over (prediction, target) instead.
 
 These tests pin that get_tp_fp_fn_from_argmax is EXACTLY the old computation, because "equivalent" is the entire
 justification for the swap. The reference is always the one hot path the trainer used before, run on the
-same argmax.
+same argmax. On a CUDA device the function builds the confusion matrix without a host sync (a float32 histogram
+instead of torch.bincount); TestOnlineEvaluationCUDA runs every case there too.
 """
 import unittest
 
@@ -29,9 +30,18 @@ def reference_tp_fp_fn(output_seg: torch.Tensor, target: torch.Tensor, num_class
 
 
 class TestOnlineEvaluation(unittest.TestCase):
+    device = 'cpu'
+
+    def counts(self, output_seg, target, num_classes, mask=None):
+        """get_tp_fp_fn_from_argmax on self.device, results on the CPU."""
+        d = self.device
+        r = get_tp_fp_fn_from_argmax(output_seg.to(d), target.to(d), num_classes,
+                                     mask=None if mask is None else mask.to(d))
+        return tuple(i.cpu() for i in r)
+
     def assert_same(self, output_seg, target, num_classes, mask=None):
         tp_r, fp_r, fn_r = reference_tp_fp_fn(output_seg, target, num_classes, mask)
-        tp_c, fp_c, fn_c = get_tp_fp_fn_from_argmax(output_seg, target, num_classes, mask=mask)
+        tp_c, fp_c, fn_c = self.counts(output_seg, target, num_classes, mask=mask)
         # the reference returns float, the confusion matrix returns int64 - the counts must match exactly
         self.assertTrue(torch.equal(tp_r.long(), tp_c), f'tp: {tp_r.tolist()} vs {tp_c.tolist()}')
         self.assertTrue(torch.equal(fp_r.long(), fp_c), f'fp: {fp_r.tolist()} vs {fp_c.tolist()}')
@@ -118,8 +128,73 @@ class TestOnlineEvaluation(unittest.TestCase):
         self.assertEqual(fn[1].item(), 32)
 
         # and the mask must actually be doing the work
-        tp_unmasked, fp_unmasked, _ = get_tp_fp_fn_from_argmax(output_seg, target, num_classes, mask=None)
+        tp_unmasked, fp_unmasked, _ = self.counts(output_seg, target, num_classes, mask=None)
         self.assertEqual(fp_unmasked[2].item(), 64)
+
+
+
+@unittest.skipUnless(torch.cuda.is_available(), 'needs a CUDA GPU')
+class TestOnlineEvaluationCUDA(TestOnlineEvaluation):
+    """The same cases on a CUDA device, where get_tp_fp_fn_from_argmax builds the confusion matrix as a float32
+    histogram (no host sync) instead of with torch.bincount, plus what only that path can get wrong."""
+    device = 'cuda'
+
+    @staticmethod
+    def label_maps(num_classes, shape, seed):
+        """A target and a prediction that agrees with it on ~90 % of the voxels, and a mask with ~5 % ignored."""
+        g = torch.Generator().manual_seed(seed)
+        target = torch.randint(0, num_classes, shape, generator=g, dtype=torch.int16)
+        output_seg = target.long().clone()
+        flip = torch.rand(shape, generator=g) < 0.1
+        output_seg[flip] = torch.randint(0, num_classes, (int(flip.sum()),), generator=g)
+        mask = (torch.rand(shape, generator=g) > 0.05).float()
+        return output_seg, target, mask
+
+    def test_many_classes_agree_with_bincount(self):
+        """Large inputs up to 129 classes, with and without ignore mask: identical to the CPU (bincount) path."""
+        for num_classes in (2, 3, 14, 118, 129):
+            output_seg, target, mask = self.label_maps(num_classes, (2, 1, 48, 56, 40), num_classes)
+            for m in (None, mask):
+                with self.subTest(num_classes=num_classes, mask=m is not None):
+                    ref = get_tp_fp_fn_from_argmax(output_seg, target, num_classes, mask=m)
+                    got = self.counts(output_seg, target, num_classes, mask=m)
+                    for a, b in zip(ref, got):
+                        self.assertTrue(torch.equal(a, b))
+
+    def test_no_host_sync(self):
+        """The point of the histogram: the validation step must not wait for the GPU here."""
+        output_seg, target, mask = (i.cuda() for i in self.label_maps(5, (2, 1, 32, 32, 32), 0))
+        torch.cuda.synchronize()
+        torch.cuda.set_sync_debug_mode('error')
+        try:
+            get_tp_fp_fn_from_argmax(output_seg, target, 5)
+            get_tp_fp_fn_from_argmax(output_seg, target, 5, mask=mask)
+        finally:
+            torch.cuda.set_sync_debug_mode(0)
+
+    def test_counts_beyond_float32_integer_range(self):
+        """A float32 count stops increasing at 2**24, so one class covering more voxels than that is only exact
+        because the histogram is taken per chunk of <= 2**24 voxels. 4097**2 is odd and > 2**24."""
+        n = 4097 * 4097
+        output_seg = torch.zeros((1, 1, 4097, 4097), dtype=torch.long, device='cuda')
+        target = torch.zeros((1, 1, 4097, 4097), dtype=torch.int16, device='cuda')
+        tp, fp, fn = get_tp_fp_fn_from_argmax(output_seg, target, 2)
+        self.assertEqual(tp.tolist(), [n, 0])
+        self.assertEqual(fp.tolist(), [0, 0])
+        self.assertEqual(fn.tolist(), [0, 0])
+
+    def test_deterministic_algorithms(self):
+        """torch.histc on CUDA raises under torch.use_deterministic_algorithms(True); bincount is used then."""
+        output_seg, target, mask = self.label_maps(4, (2, 1, 16, 16, 16), 1)
+        ref = get_tp_fp_fn_from_argmax(output_seg, target, 4, mask=mask)
+        was = torch.are_deterministic_algorithms_enabled()
+        torch.use_deterministic_algorithms(True)
+        try:
+            got = self.counts(output_seg, target, 4, mask=mask)
+        finally:
+            torch.use_deterministic_algorithms(was)
+        for a, b in zip(ref, got):
+            self.assertTrue(torch.equal(a, b))
 
 
 if __name__ == '__main__':

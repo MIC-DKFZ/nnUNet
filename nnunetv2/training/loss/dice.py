@@ -149,11 +149,30 @@ def get_tp_fp_fn_from_argmax(pred_seg: torch.Tensor, gt: torch.Tensor, num_class
     :param num_classes: number of segmentation heads, i.e. len(label_manager.all_labels)
     :param mask: (b, 1, x, y(, z)), 1 for valid voxels and 0 for invalid (ignore label) ones
     :return: tp, fp, fn - each an int64 tensor of shape (num_classes, )
+
+    On a CUDA device the confusion matrix is a float32 histogram (torch.histc over a fixed range) instead of
+    torch.bincount. bincount reads the largest index back to the host to size its output, so every validation step
+    waited for the GPU to finish the step's forward pass (twice), which serializes the host's work (loading the
+    next batch, launching kernels) with the GPU's. The histogram needs no host round trip, gives exactly the same
+    counts, and is faster and needs less memory than bincount for 2 to 129 classes. Exactness: the bins are centred
+    on the integer indices (range -0.5 .. num_classes**2 - 0.5), so float32 rounding cannot move an index into a
+    neighbouring bin (indices < 2**23), and since a float32 count stops increasing at 2**24, the histogram is taken
+    over chunks of at most 2**24 voxels whose counts are added as int64. Ignored voxels get the index -1, outside the
+    range, so they are not counted and no boolean indexing (which would also wait for the GPU) is needed.
+    With torch.use_deterministic_algorithms(True), torch.histc on CUDA raises, so bincount is used then.
     """
     with torch.no_grad():
-        valid = mask.flatten().bool() if mask is not None else slice(None)
-        idx = (pred_seg.flatten() * num_classes + gt.flatten().long())[valid]
-        cm = torch.bincount(idx, minlength=num_classes * num_classes).view(num_classes, num_classes)
+        nb = num_classes * num_classes
+        if pred_seg.is_cuda and nb < 2 ** 23 and not torch.are_deterministic_algorithms_enabled():
+            idx = pred_seg.flatten().to(torch.float32).mul_(num_classes).add_(gt.flatten())
+            if mask is not None:
+                idx.masked_fill_(~mask.flatten().bool(), -1)
+            cm = sum(torch.histc(c, bins=nb, min=-0.5, max=nb - 0.5).to(torch.int64) for c in idx.split(2 ** 24))
+        else:
+            valid = mask.flatten().bool() if mask is not None else slice(None)
+            idx = (pred_seg.flatten() * num_classes + gt.flatten().long())[valid]
+            cm = torch.bincount(idx, minlength=nb)
+        cm = cm.view(num_classes, num_classes)
         tp = cm.diagonal()
         return tp, cm.sum(1) - tp, cm.sum(0) - tp  # cm[predicted, target], so sum(1) is the prediction
 
