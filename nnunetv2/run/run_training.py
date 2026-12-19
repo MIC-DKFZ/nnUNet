@@ -261,6 +261,19 @@ def execute_training(trainer_factory: Callable[[torch.device], nnUNetTrainer], d
     nnunet_trainer.perform_actual_validation(options.export_validation_probabilities)
 
 
+def fork_data_augmentation_workers() -> None:
+    """
+    mp.spawn starts the workers of a `-num_gpus X` launch with the 'spawn' start method, and that remains the default
+    start method inside them. Their data augmentation workers would then be spawned as well: every one of them starts
+    a fresh interpreter, imports torch and nnU-Net and unpickles its data loader (minutes before the first batch on a
+    busy node, the ranks out of step while they wait for each other), and none of them shares memory with the training
+    process. A single-GPU training forks them; this makes a `-num_gpus X` worker do the same.
+    """
+    import multiprocessing
+    if multiprocessing.get_start_method() == 'spawn' and 'fork' in multiprocessing.get_all_start_methods():
+        multiprocessing.set_start_method('fork', force=True)
+
+
 def run_intranode_ddp(rank: int, trainer_factory: Callable[[torch.device], nnUNetTrainer], world_size: int,
                       options: TrainingRunOptions) -> None:
     """
@@ -274,6 +287,7 @@ def run_intranode_ddp(rank: int, trainer_factory: Callable[[torch.device], nnUNe
     os.environ["LOCAL_RANK"] = str(rank)
     os.environ["LOCAL_WORLD_SIZE"] = str(world_size)
 
+    fork_data_augmentation_workers()
     device = torch.device('cuda', rank)
     torch.cuda.set_device(device)
     init_ddp_process_group(device, backend="nccl", rank=rank, world_size=world_size)
