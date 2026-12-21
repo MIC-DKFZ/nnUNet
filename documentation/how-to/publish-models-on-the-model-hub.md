@@ -102,20 +102,25 @@ cross-validation as every other model. Package them with `--private-data`:
 nnUNetv2_hub package -d DATASET_NAME_OR_ID -o OUTPUT_FOLDER --private-data
 ```
 
-Then nothing that comes from the cases is published: no cross-validation predictions, no case identifiers, no splits,
-no dataset fingerprint (it lists the size and spacing of every case) and no preview image. The repo holds the weights,
-the plans and the cross-validation results averaged over the cases, per label, pooled and per fold. Packaging still
-checks the complete cross-validation on your machine, and the CV Dice is computed as for every other model.
+The `dataset.yaml` template then says `private_data: true` and asks three questions:
 
-The `dataset.yaml` template then says `private_data: true` and asks for `data_permission`: who allowed publishing
-models trained on this data, for example the data protection office or the ethics board of your institution, with a
-reference. The source URL is optional (a paper or page that describes the data, if there is one). The data license is
-`non-public`, or the name of the terms the data is under, and you choose the license of the weights.
+- `data_permission`: who allowed publishing models trained on this data, for example the data protection office or
+  the ethics board of your institution, with a reference.
+- `share_predictions`: whether the cross-validation predictions are published, as for public data. With `true` the
+  repo holds the segmentations of the training cases (named by case identifier), the per-case results, the splits and
+  the dataset fingerprint (the size and spacing of every case). With `false` it holds only the cross-validation
+  results averaged over the cases, per label, pooled and per fold.
+- `preview`: whether the model card shows one slice of a validation case, with the image, the reference segmentation
+  and the prediction. This publishes an image of the data, and it needs `share_predictions: true`.
 
-Such a model is a dataset of its own on the hub: no other model can join it, because its splits are not published.
-`search`, `info` and the model card mark it as trained on non-public data, since nobody else can check or reproduce its
-results. Whether you may publish the weights is up to you and your institution. The nnU-Net team reviews the
-registration like any other.
+Publish only what the permission covers. Either way, packaging checks the complete cross-validation on your machine,
+and the CV Dice is computed as for every other model. The source URL is optional (a paper or page that describes the
+data, if there is one). The data license is `non-public`, or the name of the terms the data is under, and you choose
+the license of the weights.
+
+`search`, `info` and the model card mark these models as trained on non-public data, since nobody else can check or
+reproduce their results. Without shared predictions the splits are not published either, so the model is a dataset of
+its own on the hub and no other model can join it. The nnU-Net team reviews the registration like any other.
 
 `--private-data` is newer than nnU-Net 2.9.0. Until the next release, install nnU-Net from GitHub to use it:
 `pip install git+https://github.com/MIC-DKFZ/nnUNet.git`.

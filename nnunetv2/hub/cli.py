@@ -124,8 +124,7 @@ def info_text(record: dict, variant: str, ds: dict, folds: list, cite: list, dic
            field('trained as', record['nnunet_dataset']),
            field('about', ds.get('description'))]
     if ds.get('private_data'):
-        out += [field('data', 'not public: the CV Dice cannot be checked or reproduced by others, and no other model '
-                              'is ranked against this one'),
+        out += [field('data', 'not public: nobody else can check or reproduce the CV Dice'),
                 field('permission', ds.get('data_permission'))]
     out += ['', heading('Input'),
             field('channels', ', '.join(f'{i}: {c}' for i, c in enumerate(ds['channel_names'].values())) +
@@ -328,9 +327,9 @@ def main():
                         'there is no CV Dice, and the model can only be registered as a dataset of its own')
     p.add_argument('--private-data', action='store_true',
                    help='the model was trained on non-public data: the complete 5-fold cross-validation is required and '
-                        'checked as usual, but only the weights, plans and results averaged over the cases are '
-                        'packaged (no predictions, case identifiers, splits, dataset fingerprint or images). Writes '
-                        'the dataset.yaml template for non-public data. The model is a dataset of its own')
+                        'checked as usual. Writes the dataset.yaml template for non-public data, which asks who allowed '
+                        'publishing the model and whether the cross-validation predictions (with case identifiers, '
+                        'per-case results and splits) are published or only the results averaged over the cases')
     p.set_defaults(func=_package)
 
     u = sub.add_parser('upload', help='Upload a packaged folder to a Hugging Face model repo')

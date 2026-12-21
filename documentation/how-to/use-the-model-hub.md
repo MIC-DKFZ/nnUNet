@@ -139,7 +139,7 @@ dataset that runs without it) until you have. The hub never installs that code f
 See [Share models trained with a custom trainer](share-models-with-custom-trainers.md).
 
 Models trained on non-public data are marked `[non-public data]`. Their cross-validation ran on data that nobody else
-has, so their CV Dice cannot be checked or reproduced, and no other model is ranked against them.
+has, so their CV Dice cannot be checked or reproduced.
 
 ## Publish your own models
 

@@ -10,7 +10,8 @@ The registry: the one Hugging Face repo the hub's search, info and predict start
 A dataset is identified by the short_name in its dataset.yaml. The first model of a dataset brings the dataset's
 dataset.yaml and splits_final.json. Every further model of that dataset must use exactly these cases and splits, so
 cross-validation results of all models of a dataset are comparable. A model without published splits (packaged
-fold_all_only, or trained on non-public data) can only be registered as a dataset of its own.
+fold_all_only, or trained on non-public data with share_predictions: false) can only be registered as a dataset of its
+own.
 
 Official models (MIC-DKFZ) are committed directly. Everyone else opens a pull request on the registry
 (create_pr=True); after merging it, a maintainer runs `nnUNetv2_hub build-index`, which regenerates index.json and
@@ -88,6 +89,8 @@ def _model_record(entry: dict, token=None) -> Tuple[dict, dict]:
         'cv_dice': info['variants'][best]['cv_dice'],
         'cross_validation': info.get('cross_validation', True),
         'private_data': bool(info.get('private_data')),  # trained and cross-validated on non-public data
+        # the cross-validation predictions, per-case results and splits are in the repo
+        'predictions_published': info.get('predictions_published', info.get('cross_validation', True)),
         'needs_external_trainer': bool(hub.get('external_trainer')),
         'external_trainer': hub.get('external_trainer') or None,  # url, commit, instructions
         'nnunet_version': info['nnunet_version'],
@@ -150,11 +153,14 @@ def render_dataset_card(ds: dict, models: List[dict]) -> str:
                                                 ds.get('region_based', False))
     cross_validated = any(by_repo[r].get('cross_validation', True) for r in ds['models'])
     private = ds.get('private_data')
+    summary_only = private and not any(by_repo[r].get('predictions_published', True) for r in ds['models'])
     out += ['', '## Models', '',
             'Cross-validated on non-public data: only the results averaged over the cases are published, so nobody '
-            'else can check or reproduce the CV Dice, and no other model can join this dataset.' if private else
+            'else can check or reproduce the CV Dice, and no other model can join this dataset.' if summary_only else
             'Ranked by CV Dice (below). All models of this dataset use the same splits '
-            '(splits_final.json in this folder).' if cross_validated or not ds['models'] else
+            '(splits_final.json in this folder).' + (' The data is not public, so nobody else can check or reproduce '
+                                                     'the CV Dice.' if private else '')
+            if cross_validated or not ds['models'] else
             'Not cross-validated: the model is one network trained on all training cases (fold_all), so there is no '
             'CV Dice.', '',
             '| Model | Best variant | CV Dice | Weights license | Tier |', '| --- | --- | --- | --- | --- |']
@@ -164,7 +170,7 @@ def render_dataset_card(ds: dict, models: List[dict]) -> str:
                    f'{m["weights_license"]} | {m["tier"]} |')
     if cross_validated:
         out += ['', CV_DICE_DEFINITION + (" Per-label values are in the model repo's summary.json files; per-case "
-                                          "values are not published." if private else
+                                          "values are not published." if summary_only else
                                           " Per-label and per-case values are in each fold's `validation/summary.json` "
                                           "in the model repos.")]
     if ds.get('results_note'):
@@ -230,9 +236,9 @@ def register(repo_id: str, revision: Optional[str] = None, registry: str = DEFAU
     if private != bool(repo_meta.get('private_data')):
         raise RuntimeError(f'{repo_id}: model_info.json and dataset.yaml disagree on whether the data is public '
                            f'(private_data). Package it again.')
-    # packaged fold_all_only or trained on non-public data: no splits are published
+    # packaged fold_all_only, or non-public data with share_predictions: false: no splits are published
     splits = json.loads(_download_text(repo_id, f'{nnunet_dataset}/splits_final.json', sha, token=token)) \
-        if info.get('cross_validation', True) and not private else None
+        if info.get('cross_validation', True) and info.get('predictions_published', True) else None
     dataset = repo_meta.get('short_name')
     if not isinstance(dataset, str) or not SHORT_NAME_RE.fullmatch(dataset):
         raise RuntimeError(f'short_name {dataset!r} in dataset.yaml of {repo_id}: use lowercase letters and digits, '
@@ -256,9 +262,9 @@ def register(repo_id: str, revision: Optional[str] = None, registry: str = DEFAU
             # a dataset without published splits holds this one model only (registering it again is fine)
             if splits is not None or [r for r in (indexed or {}).get('models', []) if r != repo_id]:
                 raise RuntimeError(f'{dataset} is already on the hub. A model without published splits (no '
-                                   f'cross-validation, or trained on non-public data) can only be registered as a '
-                                   f'dataset of its own, and no other model can join one: give it its own '
-                                   f'short_name in dataset.yaml.')
+                                   f'cross-validation, or non-public data without its predictions) can only be '
+                                   f'registered as a dataset of its own, and no other model can join one: give it its '
+                                   f'own short_name in dataset.yaml.')
         else:
             canonical = json.loads(_download_text(registry, f'{ds_dir}/splits_final.json',
                                                   repo_type=REGISTRY_REPO_TYPE, token=token))
@@ -300,9 +306,11 @@ def register(repo_id: str, revision: Optional[str] = None, registry: str = DEFAU
                        f'data changes and the model card, merge, then run `nnUNetv2_hub build-index` so that the model '
                        f'appears in index.json and in the dataset card. Until then search and predict do not see it.')
         if private:
+            shared = info.get('predictions_published', True)
             description += ('\n\nTrained on non-public data: check data_permission in dataset.yaml (who allowed '
-                            'publishing the model), and that the repo holds no predictions, case identifiers or '
-                            'splits.')
+                            'publishing the model' + (', its cross-validation predictions and case identifiers)'
+                                                      if shared else '), and that the repo holds no predictions, case '
+                                                      'identifiers or splits.'))
     commit = api.create_commit(registry, ops, repo_type=REGISTRY_REPO_TYPE, create_pr=create_pr,
                                commit_message=f'Register {repo_id} ({dataset}) at {sha[:8]}',
                                commit_description=description)

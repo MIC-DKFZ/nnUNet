@@ -90,8 +90,6 @@ def make_preview(package_folder: str, raw_folder: Optional[str] = None) -> Optio
     raw_dataset = join(raw_folder, dataset) if raw_folder else None
     if allowed and not info.get('cross_validation', True):  # the preview shows a cross-validation prediction
         allowed, reason = False, 'the model has no cross-validation predictions'
-    if info.get('private_data'):  # never an image of non-public data, whatever dataset.yaml says
-        allowed, reason = False, 'the data is not public'
     if not allowed or raw_dataset is None or not os.path.isdir(raw_dataset):
         print(f'{dataset}: no preview image ({reason if not allowed else "raw dataset not found"})')
         if os.path.isfile(join(package_folder, PREVIEW_FILE)):

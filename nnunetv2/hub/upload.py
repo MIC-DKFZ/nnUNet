@@ -26,23 +26,23 @@ def check_package(folder: str) -> dict:
     if info.get('preview') and not isfile(join(folder, info['preview']['file'])):
         raise RuntimeError(f'{folder}: model_info.json names a preview image that is missing')
     check_dataset_jsons(folder, info)
-    if info.get('private_data'):
+    if info.get('private_data') and not info.get('predictions_published', True):
         problems = private_data_problems(folder)
         if problems:
-            raise RuntimeError(f'{folder} is a model trained on non-public data but holds what must not be published: '
+            raise RuntimeError(f'{folder} was packaged with share_predictions: false but holds what that leaves out: '
                                f'{problems}. Package it again into a new, empty folder.')
     return info
 
 
-# What comes from the cases themselves: never published for models trained on non-public data
+# What comes from the cases themselves: left out for non-public data packaged with share_predictions: false
 CASE_FILES = ('splits_final.json', 'dataset_fingerprint.json', 'preview.png')
 
 
 def private_data_leftovers(paths: Sequence[str]) -> List[str]:
     """
-    The paths (relative to a package folder or model repo) that must not be published for a model trained on
-    non-public data: splits, fingerprints, the preview image and every file in a validation folder except its
-    summary.json.
+    The paths (relative to a package folder or model repo) that a model trained on non-public data with
+    share_predictions: false leaves out: splits, fingerprints, the preview image and every file in a validation folder
+    except its summary.json.
     """
     bad = []
     for p in paths:
@@ -54,9 +54,9 @@ def private_data_leftovers(paths: Sequence[str]) -> List[str]:
 
 def private_data_problems(folder: str) -> List[str]:
     """
-    What in a package folder of a model trained on non-public data must not be published: the files of
-    private_data_leftovers, and summary.json files that still hold per-case entries (case identifiers). Leftovers of
-    an earlier packaging run into the same folder show up here.
+    What a package folder of a model trained on non-public data with share_predictions: false must not hold: the
+    files of private_data_leftovers, and summary.json files that still hold per-case entries (case identifiers).
+    Leftovers of an earlier packaging run into the same folder show up here.
     """
     paths = [os.path.relpath(join(root, f), folder) for root, _, files in os.walk(folder) for f in files]
     problems = private_data_leftovers(paths)
@@ -100,7 +100,8 @@ def upload(folder: str, repo_id: str, public: bool = False, commit_message: Opti
 
     info = check_package(folder)
     api = HfApi(token=token)
-    if info.get('private_data'):  # upload_folder adds files and never removes what a repo already holds
+    if info.get('private_data') and not info.get('predictions_published', True):
+        # upload_folder adds files and never removes what a repo already holds
         from huggingface_hub.utils import RepositoryNotFoundError
         try:
             bad = private_data_leftovers(api.list_repo_files(repo_id))
@@ -108,9 +109,9 @@ def upload(folder: str, repo_id: str, public: bool = False, commit_message: Opti
             bad = []
         if bad:
             raise RuntimeError(f'{repo_id} already holds files from the cases ({", ".join(bad[:3])}'
-                               f'{", ..." if len(bad) > 3 else ""}). A model trained on non-public data needs a repo '
-                               f'without them: upload to a new repo id, or delete and re-create this one (its commit '
-                               f'history keeps the files).')
+                               f'{", ..." if len(bad) > 3 else ""}), which share_predictions: false leaves out. Upload '
+                               f'to a new repo id, or delete and re-create this one (its commit history keeps the '
+                               f'files).')
     # the model card names the repo, which is only known now
     with open(join(folder, 'README.md'), 'w', encoding='utf-8') as f:
         f.write(md.render_readme(md.load_yaml(join(folder, 'dataset.yaml')), md.load_yaml(join(folder, 'hub.yaml')),

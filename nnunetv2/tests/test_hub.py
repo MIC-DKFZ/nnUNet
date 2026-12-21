@@ -749,16 +749,28 @@ def test_private_data_template_and_validation():
     # the license of an in-house dataset.json is not taken over; the URL is optional
     assert meta['private_data'] is True and meta['license'] == md.NON_PUBLIC_LICENSE
     assert meta['source']['url'] is None and meta['data_permission'] == 'TODO'
+    # the uploader is asked what to publish from the cases: predictions and a preview image
+    assert meta['share_predictions'] == 'TODO' and meta['preview'] == 'TODO'
     meta.update(data_changes='none', imaging_modality={'0': 'CT'})
     problems = md.validate_dataset_meta(meta, 'Dataset900_BodyComp', dataset_json)
-    assert problems == ['dataset.yaml: data_permission is still TODO']
-    meta['data_permission'] = 'Approved by the data protection office of the hospital (ref. 123)'
+    assert sorted(problems) == ['dataset.yaml: data_permission is still TODO', 'dataset.yaml: preview is still TODO',
+                                'dataset.yaml: share_predictions is still TODO']
+    meta.update(data_permission='Approved by the data protection office of the hospital (ref. 123)',
+                share_predictions=False, preview='not allowed')
     assert md.validate_dataset_meta(meta, 'Dataset900_BodyComp', dataset_json) == []
-    meta['preview'], meta['preview_note'] = 'allowed', 'we own the data'
-    assert any('not possible for non-public data' in p
+    meta['share_predictions'] = 'no'
+    assert 'dataset.yaml: share_predictions must be true or false' in \
+        md.validate_dataset_meta(meta, 'Dataset900_BodyComp', dataset_json)
+    # a preview shows a cross-validation prediction: only with shared predictions, and only when asked for
+    meta.update(share_predictions=False, preview='allowed', preview_note='we may show one case')
+    assert any('needs share_predictions: true' in p
                for p in md.validate_dataset_meta(meta, 'Dataset900_BodyComp', dataset_json))
     assert md.preview_allowed(meta) == (False, 'the data is not public')
-    meta['preview'] = None
+    meta['share_predictions'] = True
+    assert md.validate_dataset_meta(meta, 'Dataset900_BodyComp', dataset_json) == []
+    assert md.preview_allowed(meta)[0] is True
+    meta['preview'] = 'not allowed'
+    assert md.preview_allowed(meta) == (False, 'the data is not public')
     for bad in ('', None):
         meta['data_permission'] = bad
         assert any('data_permission is required' in p
@@ -796,7 +808,7 @@ def test_cards_private_data():
     v = 'nnUNetTrainer__nnUNetPlans__3d_fullres'
     info = {'dataset': 'Dataset900_BodyComp', 'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz',
             'labels': {'background': 0, 'muscle': 1}, 'regions_class_order': None, 'num_training_cases': 300,
-            'cross_validation': True, 'private_data': True, 'default_variant': v,
+            'cross_validation': True, 'private_data': True, 'predictions_published': False, 'default_variant': v,
             'variants': {v: {'trainer': 'nnUNetTrainer', 'inference_trainer': None, 'plans': 'nnUNetPlans',
                              'cv_dice': 0.91, 'cv_dice_per_label': {'1': 0.91}, 'has_fold_all': False,
                              'mirroring_axes': [0, 1, 2], 'patch_size': [128, 128, 128], 'spacing': [1, 1, 1],
@@ -807,14 +819,23 @@ def test_cards_private_data():
     assert '- Source: In-house CT, Hospital X\n' in card and '- Data license: non-public' in card
     assert '- Permission to publish models trained on this data: Approved by the ethics board (ref. 42)' in card
     assert 'The data they were trained on is not public.' in card
+    # with shared predictions the card points to them, and still says that nobody can reproduce the numbers
+    shared = md.render_readme(_private_meta(), {'weights_license': 'CC-BY-4.0'}, dict(info, predictions_published=True))
+    assert 'Every fold\'s validation predictions' in shared and 'nobody else can check or reproduce' in shared
+    assert 'Published are only the results averaged' not in shared
     ds = dict(_private_meta(), license_per_source={}, obligations=[], citation=[], label_values={'muscle': 1},
               models=['someone/bodycomp'], channel_names={'0': 'CT'}, file_ending='.nii.gz')
     model = {'repo_id': 'someone/bodycomp', 'revision': 'r' * 40, 'best_variant': v, 'cv_dice': 0.91,
-             'cross_validation': True, 'private_data': True, 'weights_license': 'CC-BY-4.0', 'tier': 'community'}
+             'cross_validation': True, 'private_data': True, 'predictions_published': False,
+             'weights_license': 'CC-BY-4.0', 'tier': 'community'}
     dcard = render_dataset_card(ds, [model])
     assert 'Cross-validated on non-public data' in dcard and 'splits_final.json in this folder' not in dcard
     assert '| 0.9100 |' in dcard and 'per-case values are not published' in dcard
     assert '- Source: In-house CT, Hospital X\n' in dcard and 'ethics board (ref. 42)' in dcard
+    model['predictions_published'] = True
+    dcard = render_dataset_card(ds, [model])
+    assert 'splits_final.json in this folder). The data is not public, so nobody else can check' in dcard
+    assert 'per-case values are not published' not in dcard
 
 
 def test_search_and_info_mark_private_data():
@@ -833,7 +854,7 @@ def test_search_and_info_mark_private_data():
     assert rows[0]['private_data'] is True
     assert '[community]  [non-public data]' in search_table(rows) and 'no cross-validation' not in search_table(rows)
     text = ' '.join(info_text(record, 'v', ds, ['0', '1', '2', '3', '4'], [], {'muscle': .91}).split())
-    assert 'data not public: the CV Dice cannot be checked or reproduced by others' in text
+    assert 'data not public: nobody else can check or reproduce the CV Dice' in text
     assert 'permission ethics board (ref. 42)' in text
 
 
@@ -841,7 +862,7 @@ def test_register_private_data(monkeypatch):
     import json
     from nnunetv2.hub import registry as reg
     info = {'dataset': 'Dataset900_BodyComp', 'cross_validation': True, 'private_data': True,
-            'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz', 'labels': {'background': 0, 'muscle': 1}}
+            'predictions_published': False, 'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz', 'labels': {'background': 0, 'muscle': 1}}
     files = {('me/x', 'model_info.json'): json.dumps(info),
              ('me/x', 'dataset.yaml'): 'short_name: bodycomp-x\nprivate_data: true\n'}
     registry_files, commits, index_models = set(), [], []
@@ -896,6 +917,13 @@ def test_register_private_data(monkeypatch):
     files[('me/w', 'dataset.yaml')] = 'short_name: other\n'
     with pytest.raises(RuntimeError, match='disagree'):
         reg.register('me/w', registry='reg', create_pr=False)
+    # shared predictions: the splits are published, and further models of the same data can join
+    files[('me/s', 'model_info.json')] = json.dumps(dict(info, predictions_published=True))
+    files[('me/s', 'dataset.yaml')] = 'short_name: bodycomp-y\nprivate_data: true\n'
+    files[('me/s', 'Dataset900_BodyComp/splits_final.json')] = json.dumps([{'train': ['a'], 'val': ['b']}])
+    reg.register('me/s', registry='reg', create_pr=True)
+    paths, description = commits[-1]
+    assert 'datasets/bodycomp-y/splits_final.json' in paths and 'its cross-validation predictions' in description
 
 
 def test_private_data_leftovers(tmp_path):
