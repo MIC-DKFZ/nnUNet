@@ -7,6 +7,7 @@ import json
 import os
 import pickle
 import re
+import subprocess
 import sys
 import unittest
 import zipfile
@@ -201,6 +202,18 @@ class TestLegacyCheckpoints(_TmpDirTestCase):
                         self.assertIs(type(loaded['_best_ema']), np.float64)
                         self.assertIs(type(loaded['logging']['train_losses'][0]), np.float32)
                         self.assertIsInstance(loaded['tensors']['parameter'], torch.nn.Parameter)
+
+    def test_safe_globals_in_a_fresh_interpreter(self):
+        """
+        With numpy 1.25 and 1.26, numpy._core.multiarray is loaded only once a checkpoint written with numpy 2 has been
+        read, which the other tests here do. A fresh interpreter is what nnUNetv2_predict starts with.
+        """
+        child = 'from nnunetv2.utilities.serialization import _torch_safe_globals; _torch_safe_globals()'
+        env = dict(os.environ)
+        env['PYTHONPATH'] = os.pathsep.join(
+            [os.path.dirname(os.path.dirname(nnunetv2.__file__))] + env.get('PYTHONPATH', '').split(os.pathsep))
+        out = subprocess.run([sys.executable, '-c', child], capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
 
     def test_shared_storage_stays_shared(self):
         base = torch.arange(10.)
