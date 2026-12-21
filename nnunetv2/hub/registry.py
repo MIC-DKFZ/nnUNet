@@ -183,6 +183,18 @@ with its license, labels, the splits every model of the dataset must use, and th
 Dice.
 
 `index.json` and the dataset cards are generated; do not edit them by hand.
+
+## Use the hub
+
+`pip install nnunetv2` brings the `nnUNetv2_hub` command. How to find, run and cite models:
+[Use pretrained models from the model hub](https://github.com/MIC-DKFZ/nnUNet/blob/master/documentation/how-to/use-the-model-hub.md).
+
+## Add your own models
+
+If you trained nnU-Net on a public dataset, you can add your models to the hub. They stay in your own Hugging Face
+account. `nnUNetv2_hub register` opens a pull request on this registry, and the nnU-Net team reviews it. The
+requirements and the steps are in
+[Publish models on the model hub](https://github.com/MIC-DKFZ/nnUNet/blob/master/documentation/how-to/publish-models-on-the-model-hub.md).
 """
 
 

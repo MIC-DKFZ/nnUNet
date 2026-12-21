@@ -138,6 +138,13 @@ its model card explain how to set it up, and `predict` stops with these steps (a
 dataset that runs without it) until you have. The hub never installs that code for you.
 See [Share models trained with a custom trainer](share-models-with-custom-trainers.md).
 
+## Publish your own models
+
+If you trained nnU-Net on a public dataset, you can add your models to the hub. They stay in your own Hugging Face
+account. The nnU-Net team reviews the registration, and then the models show up in `search` like all others. Three
+commands package, upload and register them. The requirements and the steps are in
+[Publish models on the model hub](publish-models-on-the-model-hub.md).
+
 ## Look at the result
 
 ```bash
