@@ -24,6 +24,12 @@ Exception, on request only (fold_all_only, `--fold-all-only`): models that were 
 model trained on all cases. Then every variant consists of its fold_all checkpoint (and progress.png) alone: no
 splits_final.json, no validation results, CV Dice None, and the cards say that there is no cross-validation.
 
+Non-public training data (private_data, `--private-data`, or `private_data: true` in dataset.yaml): the same complete
+5-fold cross-validation is required and checked, but nothing that comes from the cases is published. Left out are the
+validation predictions, splits_final.json, dataset_fingerprint.json (per-case shapes and spacings) and the preview
+image, and the summary.json files hold only the means per label and the number of cases (results.without_cases). The
+CV Dice is computed from the full summaries before that.
+
 Left out on purpose: debug.json and absolute paths (summary.json lists the full paths of the prediction and reference
 files; they are cut to file names), fold_all/validation (it predicts its own training cases), pickles, optimizer
 state, checkpoint_best/latest, and everything in the training copy of dataset.json that nnU-Net does not read
@@ -45,7 +51,7 @@ from batchgenerators.utilities.file_and_folder_operations import (isdir, isfile,
 
 from nnunetv2.hub import metadata as md
 from nnunetv2.hub.preview import make_preview
-from nnunetv2.hub.results import case_id, pool_summaries, ranking_dice, strip_paths
+from nnunetv2.hub.results import case_id, pool_summaries, ranking_dice, strip_paths, without_cases
 from nnunetv2.hub.weights import (half_precision_keys, outputs_identical, same_outputs, short_error,
                                   to_half_precision)
 from nnunetv2.paths import nnUNet_preprocessed, nnUNet_raw, nnUNet_results
@@ -205,14 +211,20 @@ def _check_inference_trainer(variant: str, inference_trainer: str, src_ckpt: str
 
 
 def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] = None, keep_fp32: bool = False,
-            device: Optional[torch.device] = None, fold_all_only: bool = False) -> Optional[dict]:
+            device: Optional[torch.device] = None, fold_all_only: bool = False,
+            private_data: bool = False) -> Optional[dict]:
     """
     Packages `dataset` into `output_folder`. Returns model_info, or None if the hand-filled files still need answers
     (they are written as templates, and what is missing is printed).
 
     fold_all_only: package only fold_all of every variant, for models without a cross-validation (see the module
     docstring). Needs no splits_final.json.
+    private_data: the model was trained on non-public data (see the module docstring). Writes the dataset.yaml template
+    for it; a dataset.yaml that says private_data: true has the same effect.
     """
+    if fold_all_only and private_data:
+        raise PackagingError('Models trained on non-public data need a complete 5-fold cross-validation; '
+                             '--fold-all-only cannot be combined with --private-data.')
     device = device or (torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu'))
     dataset_name = str(maybe_convert_to_dataset_name(dataset))  # may come back as np.str_
     results_dir = join(nnUNet_results, dataset_name)
@@ -257,11 +269,22 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
     dataset_yaml, hub_yaml = join(output_folder, 'dataset.yaml'), join(output_folder, 'hub.yaml')
     written = []
     if not isfile(dataset_yaml):
-        text = md.dataset_template(dataset_name, training_dataset_json, raw_dataset_json)
+        text = md.dataset_template(dataset_name, training_dataset_json, raw_dataset_json, private_data)
         with open(dataset_yaml, 'w', encoding='utf-8') as f:
             f.write(text)
         written.append(dataset_yaml)
     dataset_meta = md.load_yaml(dataset_yaml)
+    if private_data and not dataset_meta.get('private_data'):
+        raise PackagingError(f'--private-data, but {dataset_yaml} was written for public data. Add '
+                             f'private_data: true and data_permission to it, or delete it to get the template for '
+                             f'non-public data.')
+    private_data = dataset_meta.get('private_data') is True
+    if private_data and fold_all_only:
+        raise PackagingError(f'{dataset_yaml} says private_data: true. Models trained on non-public data need a '
+                             f'complete 5-fold cross-validation; --fold-all-only cannot be used for them.')
+    if private_data:
+        print('Non-public data (private_data: true): no predictions, case identifiers, splits, dataset fingerprint or '
+              'images are published.')
     if not isfile(hub_yaml):
         text = md.hub_template(dataset_name, dataset_meta.get('license'),
                                bool(dataset_meta.get('license_per_source')), complete)
@@ -290,7 +313,7 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
 
     out_dataset = join(output_folder, dataset_name)
     maybe_mkdir_p(out_dataset)
-    if splits is not None:
+    if splits is not None and not private_data:
         save_json(splits[:len(CV_FOLDS)], join(out_dataset, 'splits_final.json'), sort_keys=False)
     info = {'schema_version': md.SCHEMA_VERSION, 'dataset': dataset_name,
             'nnunet_version': importlib.metadata.version('nnunetv2'),
@@ -301,12 +324,13 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
             'num_training_cases': sum(len(s['val']) for s in splits[:len(CV_FOLDS)]) if splits is not None else
             training_dataset_json.get('numTraining'),
             'cross_validation': not fold_all_only,
+            'private_data': private_data,
             'variants': {}}
 
     for v in complete:
         print(f'{dataset_name}: packaging {v}')
         src, dst = join(results_dir, v), join(out_dataset, v)
-        for f in ('plans.json', 'dataset_fingerprint.json'):
+        for f in ('plans.json',) if private_data else ('plans.json', 'dataset_fingerprint.json'):
             _copy(join(src, f), join(dst, f))
         save_json(public_json, join(dst, 'dataset.json'), sort_keys=False)
         file_ending = training_dataset_json['file_ending']
@@ -314,15 +338,18 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
         for fold in ([] if fold_all_only else CV_FOLDS):
             summary = strip_paths(load_json(join(src, f'fold_{fold}', 'validation', 'summary.json')))
             summaries.append(summary)
-            for c in summary['metric_per_case']:
-                name = case_id(c, file_ending) + file_ending
-                _copy(join(src, f'fold_{fold}', 'validation', name), join(dst, f'fold_{fold}', 'validation', name))
+            if not private_data:
+                for c in summary['metric_per_case']:
+                    name = case_id(c, file_ending) + file_ending
+                    _copy(join(src, f'fold_{fold}', 'validation', name), join(dst, f'fold_{fold}', 'validation', name))
             maybe_mkdir_p(join(dst, f'fold_{fold}', 'validation'))
-            save_json(summary, join(dst, f'fold_{fold}', 'validation', 'summary.json'), sort_keys=True)
+            save_json(without_cases(summary) if private_data else summary,
+                      join(dst, f'fold_{fold}', 'validation', 'summary.json'), sort_keys=True)
         if summaries:
-            pooled = pool_summaries(summaries)
+            pooled = pool_summaries(summaries)  # CV Dice from the full summaries, before the cases are left out
             maybe_mkdir_p(join(dst, CV_FOLDER))
-            save_json(pooled, join(dst, CV_FOLDER, 'summary.json'), sort_keys=True)
+            save_json(without_cases(pooled) if private_data else pooled, join(dst, CV_FOLDER, 'summary.json'),
+                      sort_keys=True)
 
         trainer, plans, configuration = convert_identifier_to_trainer_plans_config(v)
         inference_trainer = inference_trainers.get(trainer)
@@ -361,6 +388,12 @@ def package(dataset: str, output_folder: str, variants: Optional[Sequence[str]] 
     info['preview'] = make_preview(output_folder)  # also records itself in model_info.json
     if info['preview'] is None:
         info.pop('preview')
+    if private_data:  # e.g. predictions or splits left over from an earlier run into the same folder
+        from nnunetv2.hub.upload import private_data_problems
+        problems = private_data_problems(output_folder)
+        if problems:
+            raise PackagingError(f'{output_folder} holds what must not be published for non-public data, probably from '
+                                 f'an earlier packaging run: {problems}. Package into a new, empty folder.')
     with open(join(output_folder, 'README.md'), 'w', encoding='utf-8') as f:
         f.write(md.render_readme(dataset_meta, hub_meta, info))
     print(f'Packaged {dataset_name} into {output_folder}')

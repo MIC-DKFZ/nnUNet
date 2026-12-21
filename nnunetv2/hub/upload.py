@@ -5,7 +5,7 @@ Repos are created private unless --public is given. Making a repo public later (
 or HfApi.update_repo_settings(private=False)) keeps its commits, so revisions pinned while it was private stay valid.
 """
 import os
-from typing import Optional
+from typing import List, Optional, Sequence
 
 from batchgenerators.utilities.file_and_folder_operations import isfile, join, load_json
 
@@ -26,7 +26,44 @@ def check_package(folder: str) -> dict:
     if info.get('preview') and not isfile(join(folder, info['preview']['file'])):
         raise RuntimeError(f'{folder}: model_info.json names a preview image that is missing')
     check_dataset_jsons(folder, info)
+    if info.get('private_data'):
+        problems = private_data_problems(folder)
+        if problems:
+            raise RuntimeError(f'{folder} is a model trained on non-public data but holds what must not be published: '
+                               f'{problems}. Package it again into a new, empty folder.')
     return info
+
+
+# What comes from the cases themselves: never published for models trained on non-public data
+CASE_FILES = ('splits_final.json', 'dataset_fingerprint.json', 'preview.png')
+
+
+def private_data_leftovers(paths: Sequence[str]) -> List[str]:
+    """
+    The paths (relative to a package folder or model repo) that must not be published for a model trained on
+    non-public data: splits, fingerprints, the preview image and every file in a validation folder except its
+    summary.json.
+    """
+    bad = []
+    for p in paths:
+        parts = p.replace(os.sep, '/').split('/')
+        if parts[-1] in CASE_FILES or ('validation' in parts[:-1] and parts[-1] != 'summary.json'):
+            bad.append(p)
+    return sorted(bad)
+
+
+def private_data_problems(folder: str) -> List[str]:
+    """
+    What in a package folder of a model trained on non-public data must not be published: the files of
+    private_data_leftovers, and summary.json files that still hold per-case entries (case identifiers). Leftovers of
+    an earlier packaging run into the same folder show up here.
+    """
+    paths = [os.path.relpath(join(root, f), folder) for root, _, files in os.walk(folder) for f in files]
+    problems = private_data_leftovers(paths)
+    for p in paths:
+        if os.path.basename(p) == 'summary.json' and 'metric_per_case' in load_json(join(folder, p)):
+            problems.append(f'{p} (per-case entries)')
+    return problems
 
 
 def check_dataset_jsons(folder: str, info: dict) -> None:
@@ -62,11 +99,22 @@ def upload(folder: str, repo_id: str, public: bool = False, commit_message: Opti
     from huggingface_hub import HfApi
 
     info = check_package(folder)
+    api = HfApi(token=token)
+    if info.get('private_data'):  # upload_folder adds files and never removes what a repo already holds
+        from huggingface_hub.utils import RepositoryNotFoundError
+        try:
+            bad = private_data_leftovers(api.list_repo_files(repo_id))
+        except RepositoryNotFoundError:
+            bad = []
+        if bad:
+            raise RuntimeError(f'{repo_id} already holds files from the cases ({", ".join(bad[:3])}'
+                               f'{", ..." if len(bad) > 3 else ""}). A model trained on non-public data needs a repo '
+                               f'without them: upload to a new repo id, or delete and re-create this one (its commit '
+                               f'history keeps the files).')
     # the model card names the repo, which is only known now
     with open(join(folder, 'README.md'), 'w', encoding='utf-8') as f:
         f.write(md.render_readme(md.load_yaml(join(folder, 'dataset.yaml')), md.load_yaml(join(folder, 'hub.yaml')),
                                  info, repo_id=repo_id))
-    api = HfApi(token=token)
     url = api.create_repo(repo_id, repo_type='model', private=not public, exist_ok=True)
     print(f'Uploading {folder_size(folder) / 1e9:.2f} GB to {url} ({"public" if public else "private"} unless it '
           f'existed already)')

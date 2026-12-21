@@ -141,6 +141,7 @@ def _rows(index: dict) -> List[dict]:
             'cv_dice': m['cv_dice'], 'best_variant': m['best_variant'],
             'weights_license': m['weights_license'], 'data_license': ds['license'],
             'needs_external_trainer': m['needs_external_trainer'],
+            'private_data': bool(m.get('private_data')),
             'rank_in_dataset': ds['models'].index(m['repo_id']) + 1, 'models_in_dataset': len(ds['models']),
             'num_labels': len(ds['labels']),
             'description': ds['description'], 'source': (ds.get('source') or {}).get('name', ''),
@@ -670,8 +671,9 @@ class HubModel:
     def describe(self, bold: bool = False, width: int = 100, cite: bool = True) -> str:
         """What runs: model, variant, settings, licenses and (cite) what to cite, wrapped to `width`."""
         r, ds, t = self.record, self.dataset, Layout(width, bold)
-        cv_dice = f'{cv_dice_text(r["variants"][self.variant]["cv_dice"])}  (pooled 5-fold cross-validation)' \
-            if r.get('cross_validation', True) else 'n/a  (no cross-validation: one network trained on all cases)'
+        cv_dice = f'{cv_dice_text(r["variants"][self.variant]["cv_dice"])}  (pooled 5-fold cross-validation' \
+            f'{" on non-public data" if r.get("private_data") else ""})' if r.get('cross_validation', True) else \
+            'n/a  (no cross-validation: one network trained on all cases)'
         lines = [t.wrap(f'{r["repo_id"]}  @{self.revision[:8]}  ({r["tier"]})', '', '  ', strong=len(r['repo_id'])),
                  t.field('dataset', r['dataset']),
                  t.field('variant', self.variant),

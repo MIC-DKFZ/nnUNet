@@ -1,7 +1,7 @@
 # Publish Models on the nnU-Net Model Hub
 
-This page is for people who trained nnU-Net models on a public dataset and want others to be able to use them through
-`nnUNetv2_hub`. To use models from the hub, see [Use pretrained models from the model hub](use-the-model-hub.md).
+This page is for people who trained nnU-Net models, on a public dataset or on their own non-public data, and want
+others to be able to use them through `nnUNetv2_hub`. To use models from the hub, see [Use pretrained models from the model hub](use-the-model-hub.md).
 
 Publishing community models is new. If something does not work as described here, please open an issue or a pull
 request on [GitHub](https://github.com/MIC-DKFZ/nnUNet).
@@ -28,7 +28,8 @@ request on [GitHub](https://github.com/MIC-DKFZ/nnUNet).
   name>/` before training. Different data (other cases, changed labels) is a different dataset with its own short
   name. The first model of a dataset makes its splits the canonical ones.
 - A dataset whose license allows sharing models trained on it. The cross-validation predictions (segmentations of the
-  training cases, under their case identifiers) are published too, so the license must allow that.
+  training cases, under their case identifiers) are published too, so the license must allow that. For in-house or
+  other non-public data, see [Models trained on non-public data](#models-trained-on-non-public-data).
 - Any configuration except the cascade (`3d_cascade_fullres`) can be packaged.
 - A trainer that is part of nnU-Net, or one of these:
   - an nnU-Net trainer that builds the same network for inference (`inference_trainer` in `hub.yaml`, e.g.
@@ -91,3 +92,30 @@ merged, the model shows up in `nnUNetv2_hub search` as a community model.
 To publish a new version of your model, upload it and register again: the registry only follows your repo when a
 new commit is registered. `--update-dataset` replaces the registered `dataset.yaml` of the dataset with yours, for
 example to correct a description; this also goes through review.
+
+## Models trained on non-public data
+
+Models trained on in-house or other non-public data can be published too. They need the same complete 5-fold
+cross-validation as every other model. Package them with `--private-data`:
+
+```bash
+nnUNetv2_hub package -d DATASET_NAME_OR_ID -o OUTPUT_FOLDER --private-data
+```
+
+Then nothing that comes from the cases is published: no cross-validation predictions, no case identifiers, no splits,
+no dataset fingerprint (it lists the size and spacing of every case) and no preview image. The repo holds the weights,
+the plans and the cross-validation results averaged over the cases, per label, pooled and per fold. Packaging still
+checks the complete cross-validation on your machine, and the CV Dice is computed as for every other model.
+
+The `dataset.yaml` template then says `private_data: true` and asks for `data_permission`: who allowed publishing
+models trained on this data, for example the data protection office or the ethics board of your institution, with a
+reference. The source URL is optional (a paper or page that describes the data, if there is one). The data license is
+`non-public`, or the name of the terms the data is under, and you choose the license of the weights.
+
+Such a model is a dataset of its own on the hub: no other model can join it, because its splits are not published.
+`search`, `info` and the model card mark it as trained on non-public data, since nobody else can check or reproduce its
+results. Whether you may publish the weights is up to you and your institution. The nnU-Net team reviews the
+registration like any other.
+
+`--private-data` is newer than nnU-Net 2.9.0. Until the next release, install nnU-Net from GitHub to use it:
+`pip install git+https://github.com/MIC-DKFZ/nnUNet.git`.

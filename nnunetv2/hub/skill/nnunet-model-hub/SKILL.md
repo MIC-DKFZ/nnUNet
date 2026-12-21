@@ -136,6 +136,8 @@ with load('kits2019', tta=True, folds=(0, 1, 2, 3, 4)) as model:  # options as i
   keep the largest connected components) only if the user wants clean masks, and say so.
 - CV Dice is nnU-Net's cross-validation Dice averaged over the labels; small and rare labels count as much as large
   ones, and it is not comparable with challenge metrics. Look at the per-label value of the structure you need.
+- A model marked `[non-public data]` was cross-validated on data that is not public, so nobody can check its CV Dice.
+  Say so when you report it.
 - Check before reporting: is the structure where it should be, in one piece if it should be, with plausible
   intensities (e.g. Hounsfield units in CT)? Does it touch the edge of the image (then it is cut off)? Report failures
   to the user rather than passing them on.

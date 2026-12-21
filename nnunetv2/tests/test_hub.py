@@ -739,3 +739,180 @@ def test_register_without_cross_validation(monkeypatch):
     files[('me/y', 'dataset.yaml')] = files[('me/x', 'dataset.yaml')]
     with pytest.raises(RuntimeError, match='dataset of its own'):
         reg.register('me/y', registry='reg', create_pr=False)  # another model cannot join it
+
+
+# ---- models trained on non-public data -----------------------------------------------------------------------------
+def test_private_data_template_and_validation():
+    dataset_json = {'labels': {'background': 0, 'muscle': 1}, 'license': 'CC-BY-4.0', 'name': 'BodyComp',
+                    'description': 'abdominal CT', 'file_ending': '.nii.gz', 'channel_names': {'0': 'CT'}}
+    meta = yaml.safe_load(md.dataset_template('Dataset900_BodyComp', dataset_json, None, private_data=True))
+    # the license of an in-house dataset.json is not taken over; the URL is optional
+    assert meta['private_data'] is True and meta['license'] == md.NON_PUBLIC_LICENSE
+    assert meta['source']['url'] is None and meta['data_permission'] == 'TODO'
+    meta.update(data_changes='none', imaging_modality={'0': 'CT'})
+    problems = md.validate_dataset_meta(meta, 'Dataset900_BodyComp', dataset_json)
+    assert problems == ['dataset.yaml: data_permission is still TODO']
+    meta['data_permission'] = 'Approved by the data protection office of the hospital (ref. 123)'
+    assert md.validate_dataset_meta(meta, 'Dataset900_BodyComp', dataset_json) == []
+    meta['preview'], meta['preview_note'] = 'allowed', 'we own the data'
+    assert any('not possible for non-public data' in p
+               for p in md.validate_dataset_meta(meta, 'Dataset900_BodyComp', dataset_json))
+    assert md.preview_allowed(meta) == (False, 'the data is not public')
+    meta['preview'] = None
+    for bad in ('', None):
+        meta['data_permission'] = bad
+        assert any('data_permission is required' in p
+                   for p in md.validate_dataset_meta(meta, 'Dataset900_BodyComp', dataset_json))
+    # public data still needs the URL
+    public = yaml.safe_load(md.dataset_template('Dataset900_BodyComp', dataset_json, None))
+    assert 'private_data' not in public and public['source']['url'] == 'TODO' and public['license'] == 'CC-BY-4.0'
+    public['source']['url'] = None
+    assert 'dataset.yaml: source.url is required' in md.validate_dataset_meta(public, 'Dataset900_BodyComp',
+                                                                              dataset_json)
+    # the weights license is never derived from non-public data
+    hub = yaml.safe_load(md.hub_template('Dataset900_BodyComp', md.NON_PUBLIC_LICENSE, False, ['tr__p__3d_fullres']))
+    assert hub['weights_license'] == 'TODO'
+
+
+def test_without_cases():
+    from nnunetv2.hub.results import pool_summaries, ranking_dice, without_cases
+    pooled = pool_summaries([{'metric_per_case': [_case('a.nii.gz', 0.8, 0.6)]},
+                             {'metric_per_case': [_case('b.nii.gz', 0.9, 0.4), _case('c.nii.gz', 1.0, 0.5)]}])
+    published = without_cases(pooled)
+    assert published == {'mean': pooled['mean'], 'foreground_mean': pooled['foreground_mean'], 'num_cases': 3}
+    assert 'a.nii.gz' not in str(published) and ranking_dice(pooled) is not None
+
+
+def _private_meta():
+    return {'short_name': 'bodycomp-x', 'description': 'body composition CT', 'license': md.NON_PUBLIC_LICENSE,
+            'private_data': True, 'data_permission': 'Approved by the ethics board (ref. 42)',
+            'source': {'name': 'In-house CT, Hospital X', 'url': None}, 'labels': {'muscle': 'skeletal muscle'},
+            'data_changes': 'none'}
+
+
+def test_cards_private_data():
+    from nnunetv2.hub.registry import render_dataset_card
+    from nnunetv2.hub.results import CV_DICE_DEFINITION
+    v = 'nnUNetTrainer__nnUNetPlans__3d_fullres'
+    info = {'dataset': 'Dataset900_BodyComp', 'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz',
+            'labels': {'background': 0, 'muscle': 1}, 'regions_class_order': None, 'num_training_cases': 300,
+            'cross_validation': True, 'private_data': True, 'default_variant': v,
+            'variants': {v: {'trainer': 'nnUNetTrainer', 'inference_trainer': None, 'plans': 'nnUNetPlans',
+                             'cv_dice': 0.91, 'cv_dice_per_label': {'1': 0.91}, 'has_fold_all': False,
+                             'mirroring_axes': [0, 1, 2], 'patch_size': [128, 128, 128], 'spacing': [1, 1, 1],
+                             'num_parameters': 31e6, 'network': 'PlainConvUNet'}}}
+    card = md.render_readme(_private_meta(), {'weights_license': 'CC-BY-4.0'}, info)
+    assert '## Cross-validation results' in card and '| 0.9100 |' in card and CV_DICE_DEFINITION in card
+    assert 'cross-validated on non-public data' in card and 'next to the splits' not in card
+    assert '- Source: In-house CT, Hospital X\n' in card and '- Data license: non-public' in card
+    assert '- Permission to publish models trained on this data: Approved by the ethics board (ref. 42)' in card
+    assert 'The data they were trained on is not public.' in card
+    ds = dict(_private_meta(), license_per_source={}, obligations=[], citation=[], label_values={'muscle': 1},
+              models=['someone/bodycomp'], channel_names={'0': 'CT'}, file_ending='.nii.gz')
+    model = {'repo_id': 'someone/bodycomp', 'revision': 'r' * 40, 'best_variant': v, 'cv_dice': 0.91,
+             'cross_validation': True, 'private_data': True, 'weights_license': 'CC-BY-4.0', 'tier': 'community'}
+    dcard = render_dataset_card(ds, [model])
+    assert 'Cross-validated on non-public data' in dcard and 'splits_final.json in this folder' not in dcard
+    assert '| 0.9100 |' in dcard and 'per-case values are not published' in dcard
+    assert '- Source: In-house CT, Hospital X\n' in dcard and 'ethics board (ref. 42)' in dcard
+
+
+def test_search_and_info_mark_private_data():
+    from nnunetv2.hub.cli import info_text, search_table
+    from nnunetv2.hub.client import search
+    ds = {'short_name': 'bodycomp-x', 'labels': {'muscle': 'skeletal muscle'}, 'label_values': {'muscle': 1},
+          'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz', 'description': 'body composition CT',
+          'license': md.NON_PUBLIC_LICENSE, 'private_data': True, 'data_permission': 'ethics board (ref. 42)',
+          'source': {'name': 'In-house CT', 'url': None}, 'models': ['someone/bodycomp']}
+    variant = {'cv_dice': .91, 'cv_dice_per_label': {'1': .91}, 'num_parameters': 31e6, 'patch_size': [128] * 3,
+               'spacing': [1, 1, 1], 'mirroring_axes': [0, 1, 2], 'has_fold_all': False}
+    record = {'repo_id': 'someone/bodycomp', 'revision': 'r' * 40, 'dataset': 'bodycomp-x', 'tier': 'community',
+              'nnunet_dataset': 'Dataset900_BodyComp', 'cv_dice': .91, 'best_variant': 'v', 'variants': {'v': variant},
+              'weights_license': 'CC-BY-4.0', 'needs_external_trainer': False, 'private_data': True}
+    rows = search({'datasets': {'bodycomp-x': ds}, 'models': [record]}, label='muscle')
+    assert rows[0]['private_data'] is True
+    assert '[community]  [non-public data]' in search_table(rows) and 'no cross-validation' not in search_table(rows)
+    text = ' '.join(info_text(record, 'v', ds, ['0', '1', '2', '3', '4'], [], {'muscle': .91}).split())
+    assert 'data not public: the CV Dice cannot be checked or reproduced by others' in text
+    assert 'permission ethics board (ref. 42)' in text
+
+
+def test_register_private_data(monkeypatch):
+    import json
+    from nnunetv2.hub import registry as reg
+    info = {'dataset': 'Dataset900_BodyComp', 'cross_validation': True, 'private_data': True,
+            'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz', 'labels': {'background': 0, 'muscle': 1}}
+    files = {('me/x', 'model_info.json'): json.dumps(info),
+             ('me/x', 'dataset.yaml'): 'short_name: bodycomp-x\nprivate_data: true\n'}
+    registry_files, commits, index_models = set(), [], []
+
+    class Api:
+        def model_info(self, repo, revision=None):
+            return type('I', (), {'sha': 's' * 40})()
+
+        def repo_info(self, *a, **k):
+            pass
+
+        def list_repo_files(self, *a, **k):
+            return sorted(registry_files)
+
+        def create_commit(self, repo, ops, **k):
+            commits.append(([o.path_in_repo for o in ops], k.get('commit_description')))
+            return type('C', (), {'commit_url': 'url', 'pr_url': 'pr'})()
+
+    def download(repo, filename, revision=None, repo_type='model', token=None):
+        if (repo, filename) in files:
+            return files[(repo, filename)]
+        if filename == 'index.json':
+            return json.dumps({'datasets': {'bodycomp-x': {
+                'models': index_models, 'channel_names': {'0': 'CT'}, 'file_ending': '.nii.gz',
+                'label_values': reg.label_values(info['labels'], None)}}})
+        if filename == 'datasets/bodycomp-x/dataset.yaml':
+            return files[('me/x', 'dataset.yaml')]
+        raise FileNotFoundError(filename)  # e.g. splits_final.json, which a private-data model does not have
+
+    monkeypatch.setattr(reg, '_api', lambda token=None: Api())
+    monkeypatch.setattr(reg, '_download_text', download)
+    monkeypatch.setattr(reg, '_index_operations', lambda *a, **k: [])
+    reg.register('me/x', registry='reg', create_pr=True)  # a new dataset of its own, without splits
+    paths, description = commits[-1]
+    assert 'datasets/bodycomp-x/dataset.yaml' in paths and not any(p.endswith('splits_final.json') for p in paths)
+    assert 'non-public data: check data_permission' in description
+    registry_files |= {'README.md', 'index.json', 'datasets/bodycomp-x/dataset.yaml', 'models/me__x.yaml'}
+    index_models.append('me/x')
+    reg.register('me/x', registry='reg', create_pr=False)  # the same model again: fine
+    # no other model joins it, neither another private one nor a cross-validated public one
+    files[('me/y', 'model_info.json')] = files[('me/x', 'model_info.json')]
+    files[('me/y', 'dataset.yaml')] = files[('me/x', 'dataset.yaml')]
+    with pytest.raises(RuntimeError, match='without published splits'):
+        reg.register('me/y', registry='reg', create_pr=False)
+    files[('me/z', 'model_info.json')] = json.dumps(dict(info, private_data=False))
+    files[('me/z', 'dataset.yaml')] = 'short_name: bodycomp-x\n'
+    files[('me/z', 'Dataset900_BodyComp/splits_final.json')] = json.dumps([{'train': ['a'], 'val': ['b']}])
+    with pytest.raises(RuntimeError, match='without published splits'):
+        reg.register('me/z', registry='reg', create_pr=False)
+    # model_info.json and dataset.yaml must agree
+    files[('me/w', 'model_info.json')] = files[('me/x', 'model_info.json')]
+    files[('me/w', 'dataset.yaml')] = 'short_name: other\n'
+    with pytest.raises(RuntimeError, match='disagree'):
+        reg.register('me/w', registry='reg', create_pr=False)
+
+
+def test_private_data_leftovers(tmp_path):
+    from nnunetv2.hub.upload import private_data_leftovers, private_data_problems
+    v = 'Dataset900_X/tr__p__3d_fullres'
+    paths = [f'{v}/fold_0/validation/summary.json', f'{v}/fold_0/validation/case_001.nii.gz',
+             f'{v}/fold_0/checkpoint_final.safetensors', f'{v}/plans.json', f'{v}/dataset_fingerprint.json',
+             'Dataset900_X/splits_final.json', 'preview.png', 'README.md']
+    assert private_data_leftovers(paths) == sorted([f'{v}/fold_0/validation/case_001.nii.gz',
+                                                    f'{v}/dataset_fingerprint.json', 'Dataset900_X/splits_final.json',
+                                                    'preview.png'])
+    os.makedirs(tmp_path / v / 'fold_0' / 'validation')
+    (tmp_path / v / 'plans.json').write_text('{}')
+    (tmp_path / v / 'fold_0' / 'validation' / 'summary.json').write_text('{"mean": {}, "num_cases": 3}')
+    assert private_data_problems(str(tmp_path)) == []
+    (tmp_path / v / 'fold_0' / 'validation' / 'summary.json').write_text('{"metric_per_case": []}')
+    (tmp_path / 'Dataset900_X' / 'splits_final.json').write_text('[]')
+    assert private_data_problems(str(tmp_path)) == [os.path.join('Dataset900_X', 'splits_final.json'),
+                                                    os.path.join(v, 'fold_0', 'validation', 'summary.json') +
+                                                    ' (per-case entries)']

@@ -12,7 +12,7 @@ def _package(args):
     from nnunetv2.hub.package import package
     device = torch.device(args.device) if args.device else None
     info = package(args.d, args.o, variants=args.variants, keep_fp32=args.keep_fp32, device=device,
-                   fold_all_only=args.fold_all_only)
+                   fold_all_only=args.fold_all_only, private_data=args.private_data)
     if info is None:
         raise SystemExit(1)
 
@@ -63,6 +63,7 @@ def search_table(rows: list, bold: bool = False) -> str:
             text = ', '.join(r['labels'][:4]) + (f', ... ({r["num_labels"]} labels)' if r['num_labels'] > 4 else '')
         flags = (['community'] if r['tier'] != 'official' else []) + \
             (['needs external trainer'] if r['needs_external_trainer'] else []) + \
+            (['non-public data'] if r.get('private_data') else []) + \
             (['no cross-validation'] if r['cv_dice'] is None else [])
         return text + ''.join(f'  [{f}]' for f in flags)
 
@@ -121,11 +122,15 @@ def info_text(record: dict, variant: str, ds: dict, folds: list, cite: list, dic
            heading('Dataset'),
            field('name', ds['short_name'] + (f'  ({source})' if source else '')),
            field('trained as', record['nnunet_dataset']),
-           field('about', ds.get('description')), '',
-           heading('Input'),
-           field('channels', ', '.join(f'{i}: {c}' for i, c in enumerate(ds['channel_names'].values())) +
-                 '  (in this order)'),
-           field('file type', ds['file_ending']), '']
+           field('about', ds.get('description'))]
+    if ds.get('private_data'):
+        out += [field('data', 'not public: the CV Dice cannot be checked or reproduced by others, and no other model '
+                              'is ranked against this one'),
+                field('permission', ds.get('data_permission'))]
+    out += ['', heading('Input'),
+            field('channels', ', '.join(f'{i}: {c}' for i, c in enumerate(ds['channel_names'].values())) +
+                  '  (in this order)'),
+            field('file type', ds['file_ending']), '']
 
     labels = sorted((ds.get('label_values') or {}).items(), key=lambda kv: kv[1])
     out += [heading('Labels', '(value in the output, CV Dice of the selected variant)'), '  value  CV Dice  name']
@@ -321,6 +326,11 @@ def main():
                    help='for models without a cross-validation (e.g. a release model trained on all cases): package '
                         'only fold_all of each variant, without splits and validation results. The cards say that '
                         'there is no CV Dice, and the model can only be registered as a dataset of its own')
+    p.add_argument('--private-data', action='store_true',
+                   help='the model was trained on non-public data: the complete 5-fold cross-validation is required and '
+                        'checked as usual, but only the weights, plans and results averaged over the cases are '
+                        'packaged (no predictions, case identifiers, splits, dataset fingerprint or images). Writes '
+                        'the dataset.yaml template for non-public data. The model is a dataset of its own')
     p.set_defaults(func=_package)
 
     u = sub.add_parser('upload', help='Upload a packaged folder to a Hugging Face model repo')

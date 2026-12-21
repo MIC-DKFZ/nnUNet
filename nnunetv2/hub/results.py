@@ -66,6 +66,15 @@ def ranking_dice(summary: dict) -> Optional[float]:
     return float(np.mean(values)) if values else None
 
 
+def without_cases(summary: dict) -> dict:
+    """
+    The summary without its per-case entries: the means per label and over the labels, and the number of cases. What
+    is published for models trained on non-public data, where case identifiers and per-case values stay private.
+    """
+    return {'mean': summary['mean'], 'foreground_mean': summary['foreground_mean'],
+            'num_cases': len(summary['metric_per_case'])}
+
+
 def strip_paths(summary: dict) -> dict:
     """The summary with prediction_file and reference_file reduced to file names (they hold absolute paths)."""
     for c in summary['metric_per_case']:
