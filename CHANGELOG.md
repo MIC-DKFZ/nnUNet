@@ -23,6 +23,8 @@ The dates are the dates of the release tags.
   [2D data][ct-2d-data].
 - Streaming inference with several folds of a 3D model on CUDA held every weight several times in memory, 7.1 GB instead
   of 1.9 GB for five folds of a ResEnc L (GitHub issue #3116). Predictions do not change.
+- `nnUNetv2_export_model_to_zip` never exported `inference_instructions.txt`, and `inference_information.json` only for
+  datasets with ensembles. Both are now in the zip if `nnUNetv2_find_best_configuration` wrote them (GitHub PR #3109).
 
 ## 2.9.0 (2026-12-17)
 
