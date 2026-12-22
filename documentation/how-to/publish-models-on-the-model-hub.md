@@ -122,5 +122,4 @@ the license of the weights.
 reproduce their results. Without shared predictions the splits are not published either, so the model is a dataset of
 its own on the hub and no other model can join it. The nnU-Net team reviews the registration like any other.
 
-`--private-data` is newer than nnU-Net 2.9.0. Until the next release, install nnU-Net from GitHub to use it:
-`pip install git+https://github.com/MIC-DKFZ/nnUNet.git`.
+`--private-data` needs nnU-Net 2.9.1 or newer.

@@ -7,7 +7,7 @@ detail is in [Changes that affect custom trainers](documentation/changes-for-cus
 
 The dates are the dates of the release tags.
 
-## 2.9.1 (unreleased)
+## 2.9.1 (2026-12-22)
 
 ### Requirements
 
@@ -15,6 +15,19 @@ The dates are the dates of the release tags.
   default `nnUNetTrainer` could be loaded. Training and prediction with any other trainer, also with models from the
   model hub, stopped with `module 'torch.jit' has no attribute 'interface'`. With nnU-Net 2.9.0,
   `pip install "torch<2.16"` solves this as well.
+
+### Added
+
+- Models trained on in-house or other non-public data can be published on the model hub with
+  `nnUNetv2_hub package --private-data`. You decide whether the predictions of the cross-validation are published as
+  well or only the results averaged over the cases. See
+  [Publish models on the model hub](documentation/how-to/publish-models-on-the-model-hub.md).
+
+### Changed
+
+- Multi-GPU trainings started with `nnUNetv2_train -num_gpus X` start faster, because their data augmentation workers
+  are now forked as in a single-GPU training. With 2 GPUs this took 2 s instead of 13 s in our test.
+- The online validation during training computes its Dice faster on CUDA. The values do not change.
 
 ### Fixed
 
