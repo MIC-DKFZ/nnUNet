@@ -25,6 +25,8 @@ The dates are the dates of the release tags.
   of 1.9 GB for five folds of a ResEnc L (GitHub issue #3116). Predictions do not change.
 - `nnUNetv2_export_model_to_zip` never exported `inference_instructions.txt`, and `inference_information.json` only for
   datasets with ensembles. Both are now in the zip if `nnUNetv2_find_best_configuration` wrote them (GitHub PR #3109).
+- Experiment planning crashed with `nnUNet_n_proc_DA=0`, the setting for training without augmentation worker processes
+  (GitHub issue #3103).
 
 ## 2.9.0 (2026-12-17)
 
