@@ -31,8 +31,9 @@ class TopKLoss(RobustCrossEntropyLoss):
             # are not ignored, otherwise sparse annotations turn this into a mean over mostly zeros
             res = res[(target != self.ignore_index).view((-1, ))]
         num_voxels = res.numel()
-        res, _ = torch.topk(res, int(num_voxels * self.k / 100), sorted=False)
-        if res.numel() == 0:
-            # nothing (or too little) annotated: no loss, but keep the graph connected
+        if num_voxels == 0:
+            # nothing annotated: no loss, but keep the graph connected
             return res.sum()
+        # at least one voxel, so that a few annotated voxels still give a loss
+        res, _ = torch.topk(res, max(1, int(num_voxels * self.k / 100)), sorted=False)
         return res.mean()

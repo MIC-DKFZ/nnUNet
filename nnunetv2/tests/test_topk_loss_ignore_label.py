@@ -37,6 +37,12 @@ class TestTopKLossIgnoreLabel(unittest.TestCase):
             torch.testing.assert_close(TopKLoss(ignore_index=IGNORE, k=10)(logits, target), reference(logits, target),
                                        msg=f'ignored fraction {ignored_fraction}')
 
+    def test_few_annotated_voxels_give_their_largest_loss(self):
+        logits, target = make_batch(1.)
+        target[0, 0, :2, 0] = torch.tensor([0., 1.])
+        ce = torch.nn.functional.cross_entropy(logits[:1, :, :2, 0], target[:1, 0, :2, 0].long(), reduction='none')
+        torch.testing.assert_close(TopKLoss(ignore_index=IGNORE, k=10)(logits, target), ce.max())
+
     def test_everything_ignored_is_zero_and_differentiable(self):
         logits, target = make_batch(1.)
         logits.requires_grad_(True)
