@@ -91,6 +91,13 @@ def export_pretrained_model(dataset_name_or_id: Union[int, str], output_file: st
             source_file = join(trainer_output_dir, "dataset.json")
             zipf.write(source_file, os.path.relpath(source_file, nnUNet_results))
 
+        # written by nnUNetv2_find_best_configuration, also when there are no ensembles (single configuration or
+        # --disable_ensembling)
+        for f in ('inference_information.json', 'inference_instructions.txt'):
+            source_file = join(nnUNet_results, dataset_name, f)
+            if isfile(source_file):
+                zipf.write(source_file, os.path.relpath(source_file, nnUNet_results))
+
         ensemble_dir = join(nnUNet_results, dataset_name, 'ensembles')
 
         if not isdir(ensemble_dir):
@@ -119,12 +126,6 @@ def export_pretrained_model(dataset_name_or_id: Union[int, str], output_file: st
                     ]
                 for s in source_files:
                     zipf.write(s, os.path.relpath(s, nnUNet_results))
-        inference_information_file = join(nnUNet_results, dataset_name, 'inference_information.json')
-        if isfile(inference_information_file):
-            zipf.write(inference_information_file, os.path.relpath(inference_information_file, nnUNet_results))
-        inference_information_txt_file = join(nnUNet_results, dataset_name, 'inference_information.txt')
-        if isfile(inference_information_txt_file):
-            zipf.write(inference_information_txt_file, os.path.relpath(inference_information_txt_file, nnUNet_results))
     print('Done')
 
 
