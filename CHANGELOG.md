@@ -7,6 +7,13 @@ detail is in [Changes that affect custom trainers](documentation/changes-for-cus
 
 The dates are the dates of the release tags.
 
+## 2.9.1 (unreleased)
+
+### Fixed
+
+- With numpy 1.25 or 1.26 and torch 2.6 or newer, nnU-Net 2.9.0 could not load any `.pth` checkpoint, so prediction
+  with models of older versions failed (GitHub PR #3113).
+
 ## 2.9.0 (2026-12-17)
 
 ### Requirements
