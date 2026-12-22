@@ -905,8 +905,10 @@ class HubModel:
             stop.set()
             if watcher:
                 watcher.join()
+            from nnunetv2.utilities.serialization import PROPERTIES_SUFFIX
             for t, final in zip(tmp_truncs, truncs):
-                for ext in (self.file_ending, '.npz', '.pkl'):
+                # with save_probabilities, ensemble_folders needs the properties next to the .npz
+                for ext in (self.file_ending, '.npz', PROPERTIES_SUFFIX):
                     if os.path.isfile(t + ext):
                         shutil.move(t + ext, final + ext)
         finally:

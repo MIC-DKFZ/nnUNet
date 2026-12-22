@@ -452,6 +452,28 @@ def test_predict_progress_table_and_classic_watcher(tmp_path, capsys):
     assert not watcher.is_alive() and seen[0] == 1 and sorted(seen) == [0, 1, 2]
 
 
+def test_classic_batch_keeps_the_probabilities_and_properties(tmp_path):
+    from nnunetv2.utilities.serialization import PROPERTIES_SUFFIX
+
+    class Predictor:  # writes what predict_from_files writes, plus its dataset.json
+        def predict_from_files(self, lists, truncs, save_probabilities, **kwargs):
+            for t in truncs:
+                exts = ('.nii.gz', '.npz', PROPERTIES_SUFFIX) if save_probabilities else ('.nii.gz',)
+                for ext in exts:
+                    open(t + ext, 'w').close()
+            open(os.path.join(os.path.dirname(truncs[0]), 'dataset.json'), 'w').close()
+
+    model = object.__new__(client.HubModel)
+    model.backend, model.file_ending, model.quiet, model.num_channels = 'classic', '.nii.gz', True, 1
+    model.dataset, model.predictor = {'channel_names': {'0': 'CT'}}, Predictor()
+    model.num_processes_preprocessing = model.num_processes_export = 1
+    (tmp_path / 'in').mkdir()
+    (tmp_path / 'in' / 'a.nii.gz').write_text('x')
+    out = tmp_path / 'out'
+    model.predict_batch([str(tmp_path / 'in' / 'a.nii.gz')], [str(out / 'a.nii.gz')], save_probabilities=True)
+    assert sorted(os.listdir(out)) == sorted(['a.nii.gz', 'a.npz', 'a' + PROPERTIES_SUFFIX])
+
+
 def test_dataset_modality_prefers_the_recorded_imaging_modality():
     from nnunetv2.hub.client import dataset_modality
     assert dataset_modality({'channel_names': {'0': 'nonCT'}, 'imaging_modality': {'0': ['CT', 'MRI']}}) == 'CT+MRI'
