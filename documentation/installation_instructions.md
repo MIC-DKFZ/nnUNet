@@ -61,7 +61,8 @@ Use a recent version of Python! nnU-Net needs Python 3.11 or newer.
 **nnU-Net v2 can coexist with nnU-Net v1! Both can be installed at the same time.**
 
 1) Install [PyTorch](https://pytorch.org/get-started/locally/) as described on their website (conda/pip). Please
-install the latest version with support for your hardware (cuda, mps, cpu).
+install the latest version below 2.16 with support for your hardware (cuda, mps, cpu). PyTorch 2.16 does not work with
+nnU-Net yet.
 **DO NOT JUST `pip install nnunetv2` WITHOUT PROPERLY INSTALLING PYTORCH FIRST**. For maximum speed, consider
 [compiling pytorch yourself](https://github.com/pytorch/pytorch#from-source) (experienced users only!).
 2) Install nnU-Net depending on your use case:

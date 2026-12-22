@@ -9,6 +9,13 @@ The dates are the dates of the release tags.
 
 ## 2.9.1 (unreleased)
 
+### Requirements
+
+- torch must be older than 2.16 for now. With torch 2.16, which came out on the same day as nnU-Net 2.9.0, only the
+  default `nnUNetTrainer` could be loaded. Training and prediction with any other trainer, also with models from the
+  model hub, stopped with `module 'torch.jit' has no attribute 'interface'`. With nnU-Net 2.9.0,
+  `pip install "torch<2.16"` solves this as well.
+
 ### Fixed
 
 - With numpy 1.25 or 1.26 and torch 2.6 or newer, nnU-Net 2.9.0 could not load any `.pth` checkpoint, so prediction
