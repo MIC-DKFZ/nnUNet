@@ -30,6 +30,9 @@ The dates are the dates of the release tags.
 - Preprocessing no longer goes back to resampling one label at a time when a case has many labels and many label
   boundaries, such as low resolution CT with 100 labels (batchgenerators GitHub issue #153). On such cases the
   segmentation is resampled 3 to 13 times faster with the default plans. The preprocessed data does not change.
+- `nnUNetv2_ensemble` now stops with an error if an input folder has no `.npz` files, for example because the prediction
+  ran without `--save_probabilities`. Before, it wrote an output folder without segmentations and reported no error
+  (GitHub PR #3118).
 
 ## 2.9.0 (2026-12-17)
 
