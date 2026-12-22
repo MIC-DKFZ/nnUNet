@@ -16,6 +16,11 @@ The dates are the dates of the release tags.
 - With an ignore label, `TopKLoss` counted ignored voxels, whose loss is 0, so with sparse annotations the loss was far
   too small (GitHub issue #3114). It now takes the top k percent of the annotated voxels. This changes training with
   `nnUNetTrainerTopk10Loss`, `nnUNetTrainerTopk10LossLS01` and `nnUNetTrainerDiceTopK10Loss` on such datasets.
+- 2D images stored as 3D files with a single slice are now always planned as 2D data (GitHub PR #3101). Where the slice
+  axis was not the first one, the 2d patch size was one pixel wide, such as `[80, 1]`, and a 3d_fullres was planned as
+  well. In 2.9.0 this also affected sagittal and coronal slices that 2.8.1 planned correctly, because images are now
+  reoriented to RAS. If your 2d patch size contains a 1, plan and preprocess the dataset again. See
+  [2D data][ct-2d-data].
 
 ## 2.9.0 (2026-12-17)
 
@@ -610,6 +615,7 @@ and to extend. See [What is different in v2?][v2-diff] and the
 [ct-sigusr1]: documentation/changes-for-custom-trainers.md#-num_gpus-x-the-launcher-passes-sigusr1-on-to-its-workers
 [ct-wandb]: documentation/changes-for-custom-trainers.md#ddp-wb-runs-on-global-rank-0-only
 [ct-pickles]: documentation/changes-for-custom-trainers.md#no-pickles-case-properties-are-json-files-older-pickles-are-loaded-restricted
+[ct-2d-data]: documentation/changes-for-custom-trainers.md#planning-2d-data-gets-2d-plans-only
 [ct-patches]: documentation/changes-for-custom-trainers.md#foreground-training-patches-are-always-centered-on-a-foreground-voxel
 [ct-pgps]: documentation/changes-for-custom-trainers.md#progressive-growing-of-patch-size-pgpsefficiencymixin-and-trainers-that-use-it
 [ct-sv]: documentation/changes-for-custom-trainers.md#streaming-final-validation-streamingvalidationmixin-and-trainers-that-use-it
