@@ -168,7 +168,8 @@ def test_templates_and_validation():
 
 # ---- client: names, variants, inputs -------------------------------------------------------------------------------
 from nnunetv2.hub import client
-from nnunetv2.hub.client import HubError, check_network_classes, check_trainer, match_variant, plan_cases, resolve
+from nnunetv2.hub.client import (HubError, check_network_classes, check_outputs, check_trainer, match_variant,
+                                 plan_cases, resolve)
 
 
 def _index():
@@ -291,6 +292,56 @@ def test_plan_cases(tmp_path):
         plan_cases([str(tmp_path / 'notes.txt')], 'o', 1, '.nii.gz')
 
 
+def test_plan_cases_never_writes_over_an_input(tmp_path, monkeypatch):
+    for n in ('a.nii.gz', 'b_0000.nii.gz'):
+        (tmp_path / n).write_text('x')
+    # outputs are named after the case, and a.nii.gz is its own case name
+    for inputs, output in (([str(tmp_path / 'a.nii.gz')], str(tmp_path)),
+                           ([str(tmp_path / 'a.nii.gz')], str(tmp_path / 'a.nii.gz')),
+                           ([str(tmp_path)], str(tmp_path))):
+        with pytest.raises(HubError, match='would be overwritten'):
+            plan_cases(inputs, output, 1, '.nii.gz')
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(HubError, match='would be overwritten'):
+        plan_cases(['a.nii.gz'], '.', 1, '.nii.gz')
+    # multi channel: the case is named after the first file
+    with pytest.raises(HubError, match='would be overwritten'):
+        plan_cases(['a.nii.gz', 'b_0000.nii.gz'], '.', 2, '.nii.gz')
+    # b_0000.nii.gz is written as b.nii.gz next to it
+    cases, outs, _ = plan_cases([str(tmp_path / 'b_0000.nii.gz')], str(tmp_path), 1, '.nii.gz')
+    assert outs == [str(tmp_path / 'b')]
+    # two cases with the same name from different folders
+    for d in ('x', 'y'):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / 'c.nii.gz').write_text('x')
+    with pytest.raises(HubError, match='two cases'):
+        plan_cases([str(tmp_path / 'x' / 'c.nii.gz'), str(tmp_path / 'y' / 'c.nii.gz')], str(tmp_path / 'out'), 1,
+                   '.nii.gz')
+    with pytest.raises(HubError, match='two cases'):
+        check_outputs([['x/c.nii.gz'], ['y/c.nii.gz']], ['out/c.nii.gz', 'out/c.nii.gz'])
+
+
+def test_hub_model_never_writes_over_an_input(tmp_path):
+    class Predictor:
+        def __getattr__(self, name):
+            raise AssertionError(f'{name} called despite the clash')
+
+    model = object.__new__(client.HubModel)
+    model.backend, model.file_ending, model.quiet, model.num_channels = 'classic', '.nii.gz', True, 1
+    model.dataset, model.predictor = {'channel_names': {'0': 'CT'}}, Predictor()
+    a, b = str(tmp_path / 'a.nii.gz'), str(tmp_path / 'b.nii.gz')
+    for f in (a, b):
+        open(f, 'w').close()
+    with pytest.raises(HubError, match='would be overwritten'):
+        model.predict(a, output=a)
+    with pytest.raises(HubError, match='would be overwritten'):
+        model.predict_batch([a, b], [str(tmp_path / 'sa.nii.gz'), b])
+    out = tmp_path / 'out'
+    with pytest.raises(HubError, match='two cases'):
+        model.predict_batch([a, b], [str(out / 'x.nii.gz')] * 2)
+    assert not out.exists()
+
+
 def test_output_layer_stays_fp32():
     from dynamic_network_architectures.architectures.unet import PlainConvUNet
     net = PlainConvUNet(1, 3, (8, 16, 32), nn.Conv3d, 3, (1, 2, 2), (1, 1, 1), 2, (1, 1), True,
@@ -399,6 +450,28 @@ def test_predict_progress_table_and_classic_watcher(tmp_path, capsys):
     stop.set()
     watcher.join(5)
     assert not watcher.is_alive() and seen[0] == 1 and sorted(seen) == [0, 1, 2]
+
+
+def test_classic_batch_keeps_the_probabilities_and_properties(tmp_path):
+    from nnunetv2.utilities.serialization import PROPERTIES_SUFFIX
+
+    class Predictor:  # writes what predict_from_files writes, plus its dataset.json
+        def predict_from_files(self, lists, truncs, save_probabilities, **kwargs):
+            for t in truncs:
+                exts = ('.nii.gz', '.npz', PROPERTIES_SUFFIX) if save_probabilities else ('.nii.gz',)
+                for ext in exts:
+                    open(t + ext, 'w').close()
+            open(os.path.join(os.path.dirname(truncs[0]), 'dataset.json'), 'w').close()
+
+    model = object.__new__(client.HubModel)
+    model.backend, model.file_ending, model.quiet, model.num_channels = 'classic', '.nii.gz', True, 1
+    model.dataset, model.predictor = {'channel_names': {'0': 'CT'}}, Predictor()
+    model.num_processes_preprocessing = model.num_processes_export = 1
+    (tmp_path / 'in').mkdir()
+    (tmp_path / 'in' / 'a.nii.gz').write_text('x')
+    out = tmp_path / 'out'
+    model.predict_batch([str(tmp_path / 'in' / 'a.nii.gz')], [str(out / 'a.nii.gz')], save_probabilities=True)
+    assert sorted(os.listdir(out)) == sorted(['a.nii.gz', 'a.npz', 'a' + PROPERTIES_SUFFIX])
 
 
 def test_dataset_modality_prefers_the_recorded_imaging_modality():

@@ -502,6 +502,24 @@ def check_trainer(index: dict, record: dict, variant: str) -> None:
     raise HubError('\n'.join(msg))
 
 
+def check_outputs(cases: Sequence[Sequence[str]], outputs: Sequence[str]) -> None:
+    """
+    Raises HubError if an output file is one of the input files, or if two cases would be written to the same file.
+    Single-channel inputs need no _0000 suffix and outputs are named after the case, so `-i ct.nii.gz -o .` would
+    otherwise replace the image with its segmentation.
+    """
+    inputs = {os.path.realpath(f) for case in cases for f in case}
+    seen = set()
+    for o in outputs:
+        r = os.path.realpath(o)
+        if r in inputs:
+            raise HubError(f'{o} is an input image and would be overwritten by the segmentation. Write the output '
+                           f'to another folder or file name (-o).')
+        if r in seen:
+            raise HubError(f'two cases would be written to {o}')
+        seen.add(r)
+
+
 def plan_cases(inputs: Sequence[str], output: str, num_channels: int, file_ending: str
                ) -> Tuple[List[List[str]], List[str], Optional[str]]:
     """
@@ -556,8 +574,11 @@ def plan_cases(inputs: Sequence[str], output: str, num_channels: int, file_endin
     if single_output is not None:
         if len(cases) != 1:
             raise HubError(f'-o {output} is a single file, but there are {len(cases)} cases. Give a folder.')
+        check_outputs(cases, [single_output])
         return cases, [single_output[:-len(file_ending)]], single_output
-    return cases, [os.path.join(output, n) for n in names], None
+    truncs = [os.path.join(output, n) for n in names]
+    check_outputs(cases, [t + file_ending for t in truncs])
+    return cases, truncs, None
 
 
 def citations(record: dict, dataset: dict, streaming: bool) -> List[str]:
@@ -811,6 +832,8 @@ class HubModel:
         if isinstance(image, (str, os.PathLike)) or (isinstance(image, (list, tuple)) and image
                                                        and all(isinstance(i, (str, os.PathLike)) for i in image)):
             files = self._files(image)
+            if trunc is not None:
+                check_outputs([files], [output])
             with self._predictor_output():
                 if self.backend == 'streaming':
                     seg = self.predictor.predict_single_case_streaming(files, output=trunc,
@@ -841,6 +864,8 @@ class HubModel:
         lists = [self._files(c) for c in cases]
         if outputs is not None and len(outputs) != len(lists):
             raise HubError(f'{len(lists)} cases but {len(outputs)} outputs')
+        if outputs is not None:
+            check_outputs(lists, [str(o) for o in outputs])
         truncs = [self._output_truncated(o) for o in outputs] if outputs is not None else None
         if save_probabilities and truncs is None:
             raise HubError('save_probabilities needs outputs')
@@ -880,8 +905,10 @@ class HubModel:
             stop.set()
             if watcher:
                 watcher.join()
+            from nnunetv2.utilities.serialization import PROPERTIES_SUFFIX
             for t, final in zip(tmp_truncs, truncs):
-                for ext in (self.file_ending, '.npz', '.pkl'):
+                # with save_probabilities, ensemble_folders needs the properties next to the .npz
+                for ext in (self.file_ending, '.npz', PROPERTIES_SUFFIX):
                     if os.path.isfile(t + ext):
                         shutil.move(t + ext, final + ext)
         finally:

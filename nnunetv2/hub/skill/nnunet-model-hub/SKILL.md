@@ -81,8 +81,8 @@ nnUNetv2_hub predict kits2019 -i input_folder -o output_folder
   folder with nnU-Net file names (`CASE_0000.nii.gz`, `CASE_0001.nii.gz`, ...).
 - Pass all cases in one call (or `load(...)` once and `predict_batch`): loading the model, and compiling it on a GPU,
   takes several seconds per call, and the first case is slower than the rest. The progress lines show the time per case.
-- Write the output where the user wants it; otherwise next to the input, or into the working directory if that is
-  not writable. Tell the user where it is.
+- Write the output where the user wants it; otherwise next to the input under another name (`-o ct_seg.nii.gz`, or a
+  new folder for several cases), or into the working directory if that is not writable. Tell the user where it is.
 - Output names: `-o seg.nii.gz` writes that file and `seg_provenance.json`; `-o folder` writes one file per case,
   named after the case without the `_0000` channel suffix, and `folder/hub_provenance.json`. The provenance file has
   the model, revision, settings, licenses and citations.
