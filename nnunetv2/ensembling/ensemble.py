@@ -97,6 +97,11 @@ def ensemble_folders(list_of_input_folders: List[str],
 
     # now collect the files in each of the folders and enforce that all files are present in all folders
     files_per_folder = [set(subfiles(i, suffix='.npz', join=False)) for i in list_of_input_folders]
+    for folder, files in zip(list_of_input_folders, files_per_folder):
+        if len(files) == 0:
+            raise RuntimeError(f"No .npz files found in folder {folder}. Ensembling needs the predicted probabilities. "
+                               f"Rerun the prediction with nnUNetv2_predict [...] --save_probabilities. The .b2nd "
+                               f"files of nnUNetv2_predict_streaming cannot be ensembled.")
     # first build a set with all files
     s = deepcopy(files_per_folder[0])
     for f in files_per_folder[1:]:
