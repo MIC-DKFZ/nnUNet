@@ -7,6 +7,13 @@ detail is in [Changes that affect custom trainers](documentation/changes-for-cus
 
 The dates are the dates of the release tags.
 
+## 2.9.2 (unreleased)
+
+### Requirements
+
+- torch 2.16 is supported. This needs `dynamic-network-architectures>=0.4.5` and `timm>=1.0.25`. The results of Primus
+  models do not change with the newer versions.
+
 ## 2.9.1 (2026-12-22)
 
 ### Requirements

@@ -256,10 +256,13 @@ class TestLegacyCheckpoints(_TmpDirTestCase):
 
     def test_torchscript_is_refused(self):
         # torch.load hands TorchScript archives to torch.jit.load, which runs the code in them (torch < 2.6 even with
-        # weights_only=True, torch >= 2.6 raises a RuntimeError)
-        torch.jit.save(torch.jit.script(torch.nn.Linear(2, 2)), self.path('scripted.pth'))
+        # weights_only=True, torch >= 2.6 raises a RuntimeError). It recognizes them by the file constants.pkl. torch 2.16
+        # can no longer write such archives, so we add that file to a normal checkpoint.
+        torch.save({'w': torch.ones(2)}, self.path('scripted.pth'))
+        with zipfile.ZipFile(self.path('scripted.pth'), 'a') as f:
+            f.writestr(f.namelist()[0].split('/')[0] + '/constants.pkl', b'')
         for torch_weights_only in self.loaders():
-            with self.loader(torch_weights_only), mock.patch.object(torch.jit, 'load') as jit_load:
+            with self.loader(torch_weights_only), mock.patch.object(torch.jit, 'load', create=True) as jit_load:
                 with self.assertRaises(RuntimeError if torch_weights_only else UntrustedPickleError) as cm:
                     torch_load_restricted(self.path('scripted.pth'))
                 self.assertIn('TorchScript', str(cm.exception))

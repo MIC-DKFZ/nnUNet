@@ -18,7 +18,7 @@ If you are looking for nnU-Net v1, use the [v1 branch](https://github.com/MIC-DK
 
 ## Quick Install
 
-Install PyTorch for your hardware first (a version older than 2.16), then install nnU-Net:
+Install PyTorch for your hardware first, then install nnU-Net:
 
 ```bash
 pip install nnunetv2

@@ -21,8 +21,6 @@ Choose the build that matches your environment:
 - `mps` for Apple Silicon
 - `cpu` if no accelerator is available
 
-Install a version older than 2.16, for example 2.15. PyTorch 2.16 does not work with nnU-Net yet.
-
 Do not install `nnunetv2` before PyTorch is in place.
 
 ## 3. Install nnU-Net
