@@ -1,6 +1,5 @@
 import torch
 from torch import nn, Tensor
-import numpy as np
 
 
 class RobustCrossEntropyLoss(nn.CrossEntropyLoss):
@@ -26,7 +25,14 @@ class TopKLoss(RobustCrossEntropyLoss):
 
     def forward(self, inp, target):
         target = target[:, 0].long()
-        res = super(TopKLoss, self).forward(inp, target)
-        num_voxels = np.prod(res.shape, dtype=np.int64)
-        res, _ = torch.topk(res.view((-1, )), int(num_voxels * self.k / 100), sorted=False)
+        res = super(TopKLoss, self).forward(inp, target).view((-1, ))
+        if (target == self.ignore_index).any():
+            # voxels with the ignore label have a loss of exactly 0. The top k percent are taken from the voxels that
+            # are not ignored, otherwise sparse annotations turn this into a mean over mostly zeros
+            res = res[(target != self.ignore_index).view((-1, ))]
+        num_voxels = res.numel()
+        res, _ = torch.topk(res, int(num_voxels * self.k / 100), sorted=False)
+        if res.numel() == 0:
+            # nothing (or too little) annotated: no loss, but keep the graph connected
+            return res.sum()
         return res.mean()
