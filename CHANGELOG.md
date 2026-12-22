@@ -14,6 +14,16 @@ The dates are the dates of the release tags.
 - torch 2.16 is supported. This needs `dynamic-network-architectures>=0.4.5` and `timm>=1.0.25`. The results of Primus
   models do not change with the newer versions.
 
+### Fixed
+
+- `nnUNetv2_hub predict` could replace an input image with its segmentation, for example with `-i ct.nii.gz -o .`
+  (GitHub issue #3111). It now stops before it writes anything if an output would overwrite an input or if two cases
+  would be written to the same file. `HubModel.predict` and `predict_batch` do the same.
+- `nnUNetv2_hub predict --classic --save_probabilities` now keeps the `<case>_properties.json` files. Without them, the
+  probabilities could not be ensembled (GitHub PR #3120).
+- `convert_labelmap_to_one_hot` put labels into the wrong channels for torch tensors if the labels were not
+  0, 1, 2, ... (GitHub PR #3119). nnU-Net only calls it with numpy arrays, so this affected only custom code.
+
 ## 2.9.1 (2026-12-22)
 
 ### Requirements
