@@ -13,6 +13,9 @@ The dates are the dates of the release tags.
 
 - With numpy 1.25 or 1.26 and torch 2.6 or newer, nnU-Net 2.9.0 could not load any `.pth` checkpoint, so prediction
   with models of older versions failed (GitHub PR #3113).
+- With an ignore label, `TopKLoss` counted ignored voxels, whose loss is 0, so with sparse annotations the loss was far
+  too small (GitHub issue #3114). It now takes the top k percent of the annotated voxels. This changes training with
+  `nnUNetTrainerTopk10Loss`, `nnUNetTrainerTopk10LossLS01` and `nnUNetTrainerDiceTopK10Loss` on such datasets.
 
 ## 2.9.0 (2026-12-17)
 
