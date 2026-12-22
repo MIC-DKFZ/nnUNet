@@ -313,11 +313,14 @@ def convert_labelmap_to_one_hot(segmentation: Union[np.ndarray, torch.Tensor],
         result = torch.zeros((len(all_labels), *segmentation.shape),
                              dtype=output_dtype if output_dtype is not None else (torch.uint8 if max(all_labels) < 255 else torch.uint16),
                              device=segmentation.device)
-        # variant 1, 2x faster than 2
-        result.scatter_(0, segmentation[None].long(), 1)  # why does this have to be long!?
-        # variant 2, slower than 1
-        # for i, l in enumerate(all_labels):
-        #     result[i] = segmentation == l
+        if [int(i) for i in all_labels] == list(range(len(all_labels))):
+            # variant 1, 2x faster than 2. Only valid if all_labels is 0, 1, 2, ..., because scatter_ uses the label
+            # value as the channel index
+            result.scatter_(0, segmentation[None].long(), 1)  # why does this have to be long!?
+        else:
+            # variant 2, slower than 1 but puts label all_labels[i] into channel i, like the numpy branch below
+            for i, l in enumerate(all_labels):
+                result[i] = segmentation == l
     else:
         result = np.zeros((len(all_labels), *segmentation.shape),
                           dtype=output_dtype if output_dtype is not None else (np.uint8 if max(all_labels) < 255 else np.uint16))
