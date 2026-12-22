@@ -1168,8 +1168,18 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         on_device = self.fold_weights_on_device
         if all(v.is_cuda if on_device else v.is_pinned() for p in params for v in p.values()):
             return
-        self.list_of_parameters = [{k: v.to(self.device) if on_device else v.cpu().pin_memory() for k, v in p.items()}
-                                   for p in params]
+
+        def place(p: dict) -> dict:
+            # state dicts name most tensors several times (decoder.encoder.*, all_modules.*): copy each only once
+            copies, out = {}, {}
+            for k, v in p.items():
+                tensor = (v.device, v.data_ptr(), v.dtype, v.shape, v.stride())
+                if tensor not in copies:
+                    copies[tensor] = v.to(self.device) if on_device else v.cpu().pin_memory()
+                out[k] = copies[tensor]
+            return out
+
+        self.list_of_parameters = [place(p) for p in params]
 
     def _fold_networks_2d(self) -> List[torch.nn.Module]:
         """
