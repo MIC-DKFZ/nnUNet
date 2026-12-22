@@ -49,3 +49,27 @@ jobs:
 
     - name: Run test script
       run: python nnunetv2/tests/integration_tests/run_nnunet_inference.py
+
+  unit-tests:
+    # Tests that need a GPU are skipped here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        # the CPU builds of torch and torchvision, in the versions pyproject.toml allows
+        pip install . pytest pytest-xdist --extra-index-url https://download.pytorch.org/whl/cpu
+
+    - name: Run unit tests
+      env:
+        OMP_NUM_THREADS: 1  # several tests compare results bit by bit
+      run: python -m pytest nnunetv2/tests -n 4 --dist loadfile
