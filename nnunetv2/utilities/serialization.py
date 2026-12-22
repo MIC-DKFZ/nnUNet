@@ -301,7 +301,11 @@ def _torch_safe_globals() -> list:
     What legacy .pth checkpoints need besides the tensors and plain data that torch.load(weights_only=True) allows
     anyway: numpy scalars (nnU-Net logged np.float64 values) and their dtypes (_NUMPY_SCALAR_GLOBALS, as objects).
     """
-    scalar = np._core.multiarray.scalar if hasattr(np, '_core') else np.core.multiarray.scalar
+    # numpy 1.25 and 1.26 also have a numpy._core package, a stub that does not load multiarray: ask the version
+    if np.lib.NumpyVersion(np.__version__) >= '2.0.0':
+        scalar = np._core.multiarray.scalar
+    else:
+        scalar = np.core.multiarray.scalar
     dtype_classes = {type(np.dtype(c)) for c in np.typecodes['AllInteger'] + np.typecodes['Float'] + '?'}
 
     # torch finds an allowed global by its __module__ and __qualname__. Checkpoints written with the other numpy major
