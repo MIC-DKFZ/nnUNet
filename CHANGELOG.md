@@ -21,6 +21,8 @@ The dates are the dates of the release tags.
   well. In 2.9.0 this also affected sagittal and coronal slices that 2.8.1 planned correctly, because images are now
   reoriented to RAS. If your 2d patch size contains a 1, plan and preprocess the dataset again. See
   [2D data][ct-2d-data].
+- Streaming inference with several folds of a 3D model on CUDA held every weight several times in memory, 7.1 GB instead
+  of 1.9 GB for five folds of a ResEnc L (GitHub issue #3116). Predictions do not change.
 
 ## 2.9.0 (2026-12-17)
 
