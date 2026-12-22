@@ -183,6 +183,25 @@ class TestWeightsCUDA(_Base):
             for got, ref in zip(outs[mode], outs['pageable']):
                 np.testing.assert_array_equal(got, ref)
 
+    def test_shared_fold_weights_stay_shared(self):
+        """State dicts name most tensors several times (decoder.encoder.*, all_modules.*). Placing the fold weights
+        keeps them shared: one copy per name would take several times the memory of the weights."""
+        def num_tensors(state_dict):
+            return len({v.data_ptr() for v in state_dict.values()})
+
+        for on_device in (False, True):
+            with self.subTest(on_device=on_device):
+                p = _predictor(self.DEV, folds=2, feature_ring=False)
+                p.fold_weights_on_device = on_device
+                before = p.list_of_parameters = [_net(seed=s).state_dict() for s in (0, 1)]
+                self.assertLess(num_tensors(before[0]), len(before[0]))
+                p._place_fold_weights()
+                for old, new in zip(before, p.list_of_parameters):
+                    self.assertEqual(num_tensors(new), num_tensors(old))
+                    self.assertEqual(list(new), list(old))
+                    for k in old:
+                        torch.testing.assert_close(new[k].cpu(), old[k], rtol=0, atol=0)
+
     def test_ensemble_folds_predict_with_their_own_weights(self):
         """Under autocast (the default on CUDA), every fold's patches come from that fold's weights: the folds are
         swapped in place inside one autocast region, whose cache of fp16 weight copies must not serve the previous
