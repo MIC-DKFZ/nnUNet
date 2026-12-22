@@ -168,7 +168,8 @@ def test_templates_and_validation():
 
 # ---- client: names, variants, inputs -------------------------------------------------------------------------------
 from nnunetv2.hub import client
-from nnunetv2.hub.client import HubError, check_network_classes, check_trainer, match_variant, plan_cases, resolve
+from nnunetv2.hub.client import (HubError, check_network_classes, check_outputs, check_trainer, match_variant,
+                                 plan_cases, resolve)
 
 
 def _index():
@@ -289,6 +290,56 @@ def test_plan_cases(tmp_path):
         plan_cases([str(tmp_path)], 'o', 2, '.nii.gz')
     with pytest.raises(HubError, match='reads .nii.gz'):
         plan_cases([str(tmp_path / 'notes.txt')], 'o', 1, '.nii.gz')
+
+
+def test_plan_cases_never_writes_over_an_input(tmp_path, monkeypatch):
+    for n in ('a.nii.gz', 'b_0000.nii.gz'):
+        (tmp_path / n).write_text('x')
+    # outputs are named after the case, and a.nii.gz is its own case name
+    for inputs, output in (([str(tmp_path / 'a.nii.gz')], str(tmp_path)),
+                           ([str(tmp_path / 'a.nii.gz')], str(tmp_path / 'a.nii.gz')),
+                           ([str(tmp_path)], str(tmp_path))):
+        with pytest.raises(HubError, match='would be overwritten'):
+            plan_cases(inputs, output, 1, '.nii.gz')
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(HubError, match='would be overwritten'):
+        plan_cases(['a.nii.gz'], '.', 1, '.nii.gz')
+    # multi channel: the case is named after the first file
+    with pytest.raises(HubError, match='would be overwritten'):
+        plan_cases(['a.nii.gz', 'b_0000.nii.gz'], '.', 2, '.nii.gz')
+    # b_0000.nii.gz is written as b.nii.gz next to it
+    cases, outs, _ = plan_cases([str(tmp_path / 'b_0000.nii.gz')], str(tmp_path), 1, '.nii.gz')
+    assert outs == [str(tmp_path / 'b')]
+    # two cases with the same name from different folders
+    for d in ('x', 'y'):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / 'c.nii.gz').write_text('x')
+    with pytest.raises(HubError, match='two cases'):
+        plan_cases([str(tmp_path / 'x' / 'c.nii.gz'), str(tmp_path / 'y' / 'c.nii.gz')], str(tmp_path / 'out'), 1,
+                   '.nii.gz')
+    with pytest.raises(HubError, match='two cases'):
+        check_outputs([['x/c.nii.gz'], ['y/c.nii.gz']], ['out/c.nii.gz', 'out/c.nii.gz'])
+
+
+def test_hub_model_never_writes_over_an_input(tmp_path):
+    class Predictor:
+        def __getattr__(self, name):
+            raise AssertionError(f'{name} called despite the clash')
+
+    model = object.__new__(client.HubModel)
+    model.backend, model.file_ending, model.quiet, model.num_channels = 'classic', '.nii.gz', True, 1
+    model.dataset, model.predictor = {'channel_names': {'0': 'CT'}}, Predictor()
+    a, b = str(tmp_path / 'a.nii.gz'), str(tmp_path / 'b.nii.gz')
+    for f in (a, b):
+        open(f, 'w').close()
+    with pytest.raises(HubError, match='would be overwritten'):
+        model.predict(a, output=a)
+    with pytest.raises(HubError, match='would be overwritten'):
+        model.predict_batch([a, b], [str(tmp_path / 'sa.nii.gz'), b])
+    out = tmp_path / 'out'
+    with pytest.raises(HubError, match='two cases'):
+        model.predict_batch([a, b], [str(out / 'x.nii.gz')] * 2)
+    assert not out.exists()
 
 
 def test_output_layer_stays_fp32():
