@@ -34,7 +34,8 @@ nnunetv2.utilities.label_handling.LabelManager to see what it does. If you decid
 in nnunetv2.utilities.label_handling!
 - `transpose_forward`: nnU-Net transposes the input data so that the axes with the highest resolution (lowest spacing)
 come last. This is because the 2D U-Net operates on the trailing dimensions (more efficient slicing due to internal
-memory layout of arrays). Future work might move this setting to affect only individual configurations.
+memory layout of arrays). Future work might move this setting to affect only individual configurations. For 2D data
+(size 1 along one axis in every case), that axis comes first, unless the planner runs with `suppress_transpose`.
 - transpose_backward is what numpy.transpose gets as new axis ordering.
 - `transpose_backward`: the axis ordering that inverts "transpose_forward"
 - \[`original_median_shape_after_transp`\]: just here for your information
