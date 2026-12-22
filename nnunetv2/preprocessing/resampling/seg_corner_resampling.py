@@ -72,12 +72,13 @@ MIN_LABELS = 8
 MIN_LABELS_RESIZE = 3
 # voxels per chunk for temporaries that would otherwise cover the whole volume
 _CHUNK = 1 << 22
-# The bookkeeping at the boundary takes 32 + 8 * dim + (3 + score bytes) * n_corners bytes per boundary voxel (up to
-# 27 corners in 3D; float16 scores for torch, float64 for skimage). Label maps have 1-2 % boundary voxels (1.3 bytes
-# per output voxel on a 100-label CT map with the torch path). Above this many bytes per output voxel (noise-like
-# maps) the reference is used instead, whose memory does not depend on the boundary; below it the corner path needs
-# no more memory than the reference, which holds ~12 bytes per output voxel (torch) or ~23 (skimage: float64 best and
-# score, winner, masks).
+# boundary voxels per chunk for what is computed per corner
+_BOUNDARY_CHUNK = 1 << 19
+# Per boundary voxel this holds its index (4 bytes), a label rank (1 byte up to 255 labels) per colour and for the
+# winner and the nearest neighbour, and a score (float16 for torch, float64 for skimage): about 13 and 19 bytes at 5
+# colours. Above this many bytes per output voxel (noise-like maps) the reference is used instead, whose memory does
+# not depend on the boundary; below it the corner path needs no more memory than the reference, which holds ~12 bytes
+# per output voxel (torch) or ~23 (skimage: float64 best and score, winner, masks).
 MAX_BOUNDARY_BYTES_PER_VOXEL = 4.0
 MAX_BOUNDARY_BYTES_PER_VOXEL_RESIZE = 8.0
 
@@ -180,22 +181,33 @@ def _greedy_colouring(n: int, edges: np.ndarray) -> np.ndarray:
     return colour
 
 
-def _edges(ranks: torch.Tensor, n: int) -> np.ndarray:
-    """(n_edges, 2) rank pairs of distinct labels that meet at some voxel's corners; ranks (n_corners, m)"""
+def _add_edges(ranks: torch.Tensor, n: int, edges):
+    """
+    Adds the pairs of distinct labels that meet at some voxel's corners to edges; ranks (n_corners, m). edges is an
+    (n, n) bool matrix, or a sorted tensor of codes a * n + b where that matrix would be large.
+    """
+    def add(a, b):
+        nonlocal edges
+        a, b = a.to(torch.int64), b.to(torch.int64)
+        if edges.dtype == torch.bool:
+            edges[a, b] = True
+        else:
+            edges = torch.unique(torch.cat((edges, a * n + b)))
+
     srt = torch.sort(ranks, dim=0).values
     n_distinct = 1 + (srt[1:] != srt[:-1]).sum(0)
     two = n_distinct == 2
-    codes = [srt[0, two].to(torch.int64) * n + srt[-1, two].to(torch.int64)]
+    add(srt[0, two], srt[-1, two])
     many = torch.nonzero(n_distinct > 2).squeeze(1)
-    del srt
     if many.numel():
-        s = torch.sort(ranks[:, many], dim=0).values.to(torch.int64)
-        for i in range(s.shape[0]):
-            for j in range(i + 1, s.shape[0]):
-                sel = s[i] != s[j]
-                codes.append(s[i, sel] * n + s[j, sel])
-    codes = torch.unique(torch.cat(codes))
-    return torch.stack((codes // n, codes % n), 1).numpy()
+        srt = srt[:, many]
+        for i in range(srt.shape[0] - 1):
+            # the first corner of each run of equal labels stands for the label
+            first = torch.nonzero(srt[i] != srt[i - 1]).squeeze(1) if i else torch.arange(srt.shape[1])
+            for j in range(i + 1, srt.shape[0]):
+                sel = first[(srt[j, first] != srt[i, first]) & (srt[j, first] != srt[j - 1, first])]
+                add(srt[i, sel], srt[j, sel])
+    return edges
 
 
 def _colour_map(data: torch.Tensor, labels: torch.Tensor, colour_of_rank: torch.Tensor) -> torch.Tensor:
@@ -306,85 +318,100 @@ def _corner_argmax(data: torch.Tensor, new_shape: Tuple[int, ...], seg_tiebreak:
 
     # 1. voxels whose corners carry one label
     val, same = _uniform(data, tables, result_dtype)  # the callers checked that the labels fit result_dtype
-    m = same.numel() - int(same.sum())  # boundary voxels
-    n_corners = int(np.prod([t.shape[1] for t in tables]))
-    score_bytes = torch.empty((), dtype=backend.score_dtype).element_size()
-    if m * (32 + 8 * nd + (3 + score_bytes) * n_corners) > backend.max_boundary_bytes * same.numel():
+    n_voxels = same.numel()
+    m = n_voxels - int(same.sum())  # boundary voxels
+    if m == 0:
+        return val
+    labels = unique_values.to(torch.int64)
+    n = len(labels)  # also the rank that stands for 'no label'
+    rank_dtype = torch.uint8 if n <= 255 else torch.int16 if n <= 32767 else torch.int32
+    idx_dtype = torch.int32 if n_voxels < 2 ** 31 else torch.int64
+
+    def too_much(n_colours):
+        """what is held per boundary voxel: its index, a rank per colour, the best score, winner, nearest neighbour"""
+        size = {t: torch.empty((), dtype=t).element_size() for t in (idx_dtype, rank_dtype, backend.score_dtype)}
+        per_voxel = size[idx_dtype] + (n_colours + 2) * size[rank_dtype] + size[backend.score_dtype]
+        return m * per_voxel > backend.max_boundary_bytes * n_voxels
+
+    if too_much(2):
         del val, same
         return fallback()
-    result = val
-    del val
-    if m == 0:
-        return result
-    bidx = torch.nonzero(~same.reshape(-1)).squeeze(1)  # flat output indices of the boundary voxels
+    bidx = torch.nonzero(~same.reshape(-1)).squeeze(1).to(idx_dtype)  # flat output indices of the boundary voxels
     del same
-
-    # coordinates of the boundary voxels, and the labels at their corners (n_corners, m) as ranks in unique_values
-    coords = []  # channel, then the spatial axes
-    rem = bidx
-    for size in reversed((c,) + new_shape):
-        coords.append(rem % size)
-        rem = rem // size
-    coords = coords[::-1]
-    del rem
-    labels = unique_values.to(torch.int64)
-    n = len(labels)
-    ranks = torch.empty((n_corners, m), dtype=torch.int16 if n < 32767 else torch.int32)
-    per_axis = [tables[k].index_select(0, coords[k + 1]) for k in range(nd)]  # (m, n_candidates) each
     combos = [[]]
     for k in range(nd):
         combos = [p + [j] for p in combos for j in range(tables[k].shape[1])]
-    for i, combo in enumerate(combos):
-        lab = data[(coords[0],) + tuple(per_axis[k][:, j] for k, j in enumerate(combo))]
-        ranks[i] = torch.searchsorted(labels, lab.to(torch.int64), out_int32=True)
-    del per_axis, lab, coords
 
-    # 2. colours, then one interpolation per colour, read at the boundary voxels with a label of that colour
-    colour_of_rank = torch.from_numpy(_greedy_colouring(n, _edges(ranks, n)))
+    def corner_ranks(idx):
+        """(n_corners, len(idx)) ranks in labels of the labels at the corners of these output voxels"""
+        coords, rem = [], idx.to(torch.int64)
+        for size in reversed((c,) + new_shape):
+            coords.append(rem % size)
+            rem = rem // size
+        coords = coords[::-1]  # channel, then the spatial axes
+        per_axis = [tables[k].index_select(0, coords[k + 1]) for k in range(nd)]  # (len(idx), n_candidates) each
+        ranks = torch.empty((len(combos), len(idx)), dtype=rank_dtype)
+        for i, combo in enumerate(combos):
+            lab = data[(coords[0],) + tuple(per_axis[k][:, j] for k, j in enumerate(combo))]
+            ranks[i] = torch.searchsorted(labels, lab.to(torch.int64), out_int32=True)
+        return ranks
+
+    # 2. colours, and per boundary voxel the label of each colour at its corners (at most one, n if there is none)
+    edges = torch.zeros((n, n), dtype=torch.bool) if n <= 4096 else torch.empty(0, dtype=torch.int64)
+    for idx in bidx.split(_BOUNDARY_CHUNK):
+        edges = _add_edges(corner_ranks(idx), n, edges)
+    edges = torch.nonzero(edges) if edges.dtype == torch.bool else torch.stack((edges // n, edges % n), 1)
+    colour_of_rank = torch.from_numpy(_greedy_colouring(n, edges.numpy()))
     n_colours = int(colour_of_rank.max()) + 1
-    col_dtype = torch.int8 if n_colours < 127 else torch.int16
-    lut = colour_of_rank.to(col_dtype)
-    corner_col = torch.empty(ranks.shape, dtype=col_dtype)
-    for i in range(n_corners):
-        corner_col[i] = lut.index_select(0, ranks[i].to(torch.int32))
+    if too_much(n_colours):
+        del val, bidx
+        return fallback()
+    rank_of_colour = torch.full((n_colours, m), n, dtype=rank_dtype)
+    for s in range(0, m, _BOUNDARY_CHUNK):
+        part = rank_of_colour[:, s:s + _BOUNDARY_CHUNK]
+        for ranks in corner_ranks(bidx[s:s + _BOUNDARY_CHUNK]):
+            part.scatter_(0, colour_of_rank[ranks.to(torch.int64)][None], ranks[None])
     col_map = _colour_map(data, labels, colour_of_rank)
 
-    scores = torch.zeros((n_colours, m), dtype=backend.score_dtype)
-    for r in range(n_colours):
-        pts = torch.nonzero((corner_col == r).any(0)).squeeze(1)
-        if pts.numel() == 0:
-            continue
-        # the reference's input shape, and its input values at every corner of these voxels
-        scores[r, pts] = backend.scores(col_map, r).index_select(0, bidx.index_select(0, pts)).to(scores.dtype)
-    del col_map
-    if seg_tiebreak == 'nearest':
-        # exactly as the reference computes its nearest neighbour sample
-        nn_lab = backend.nearest().index_select(0, bidx).to(torch.int64)
-    backend.free()
-
-    # 3. the reference's decision rule at the boundary voxels. Labels not at a voxel's corners score 0 there and
+    # 3. one interpolation per colour. At a boundary voxel with a label of that colour it is the reference's score of
+    # that label, as the input equals the reference's input at all its corners. The reference's decision rule on these
+    # scores, one colour after the other: the top score wins, and among equal ones the nearest neighbour's label if it
+    # is one of them, otherwise the smallest (or the largest) label. Labels not at a voxel's corners score 0 there and
     # cannot win: every voxel has a label scoring > 0 (the indicators sum to ~1 inside the image).
-    corner_scores = torch.empty(ranks.shape, dtype=scores.dtype)
+    nearest = seg_tiebreak == 'nearest'
+    if nearest:
+        # exactly as the reference computes its nearest neighbour sample
+        nn_lab = backend.nearest()
+        nn = torch.empty(m, dtype=rank_dtype)
+        for s in range(0, m, _BOUNDARY_CHUNK):
+            lab = nn_lab.index_select(0, bidx[s:s + _BOUNDARY_CHUNK]).to(torch.int64)
+            nn[s:s + _BOUNDARY_CHUNK] = torch.searchsorted(labels, lab, out_int32=True)
+        del nn_lab
+    best = torch.full((m,), float('-inf'), dtype=backend.score_dtype)
+    win = torch.full((m,), n, dtype=rank_dtype)
     for r in range(n_colours):
-        torch.where(corner_col == r, scores[r][None], corner_scores, out=corner_scores)
-    del corner_col
-    best = corner_scores.max(0).values
-    is_best = corner_scores == best
-    del corner_scores
-    if seg_tiebreak == 'highest':  # the largest label with the top score
-        win = torch.where(is_best, ranks, torch.tensor(-1, dtype=ranks.dtype)).max(0).values
-    else:  # the smallest
-        win = torch.where(is_best, ranks, torch.tensor(n, dtype=ranks.dtype)).min(0).values
-    del is_best
-    win_lab = labels[win.to(torch.int64)]
-    if seg_tiebreak == 'nearest':
-        # the nearest neighbour's label wins where it has the top score (which is > 0, see above)
-        nn_rank = torch.searchsorted(labels, nn_lab)
-        found = (ranks == nn_rank.to(ranks.dtype)[None]).any(0)
-        nn_score = scores.gather(0, colour_of_rank[nn_rank.clamp_max(n - 1)][None])[0]
-        win_lab = torch.where(found & (nn_score == best), nn_lab, win_lab)
-    result.view(-1)[bidx] = win_lab.to(result_dtype)
-    return result
+        scores = backend.scores(col_map, r)
+        for s in range(0, m, _BOUNDARY_CHUNK):
+            sl = slice(s, s + _BOUNDARY_CHUNK)
+            rank, best_s, win_s = rank_of_colour[r, sl], best[sl], win[sl]
+            score = scores.index_select(0, bidx[sl]).to(best.dtype)
+            tied = score == best_s
+            if seg_tiebreak == 'highest':
+                tied &= rank > win_s
+            elif nearest:
+                tied &= (rank == nn[sl]) | ((win_s != nn[sl]) & (rank < win_s))
+            else:
+                tied &= rank < win_s
+            better = (tied | (score > best_s)) & (rank != n)
+            torch.where(better, score, best_s, out=best_s)
+            torch.where(better, rank, win_s, out=win_s)
+        del scores
+    backend.free()
+    del col_map, rank_of_colour, best
+    for s in range(0, m, _BOUNDARY_CHUNK):
+        sl = slice(s, s + _BOUNDARY_CHUNK)
+        val.view(-1)[bidx[sl].to(torch.int64)] = labels[win[sl].to(torch.int64)].to(result_dtype)
+    return val
 
 
 def resample_seg_corners(data: torch.Tensor, new_shape: Sequence[int], torch_mode: str, seg_tiebreak: str,

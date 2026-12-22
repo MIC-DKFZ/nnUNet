@@ -27,6 +27,9 @@ The dates are the dates of the release tags.
   datasets with ensembles. Both are now in the zip if `nnUNetv2_find_best_configuration` wrote them (GitHub PR #3109).
 - Experiment planning crashed with `nnUNet_n_proc_DA=0`, the setting for training without augmentation worker processes
   (GitHub issue #3103).
+- Preprocessing no longer goes back to resampling one label at a time when a case has many labels and many label
+  boundaries, such as low resolution CT with 100 labels (batchgenerators GitHub issue #153). On such cases the
+  segmentation is resampled 3 to 13 times faster with the default plans. The preprocessed data does not change.
 
 ## 2.9.0 (2026-12-17)
 

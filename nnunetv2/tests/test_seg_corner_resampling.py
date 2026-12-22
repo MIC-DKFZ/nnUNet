@@ -235,6 +235,27 @@ class TestResizeSegmentationCorners(unittest.TestCase):
         self.assertFalse(scr.resize_segmentation_supported(seg, np.arange(5) + 40000., (6, 6, 6)))
         self.assertTrue(scr.resize_segmentation_supported(seg, np.arange(5.), (6, 6, 10000)))
 
+    def test_boundary_chunks_and_many_labels(self):
+        """the boundary voxels are processed in chunks, and ranks need int16 beyond 255 labels"""
+        rng = np.random.default_rng(15)
+        for n_labels, chunk in ((12, 50), (300, 1000)):
+            seg = rng.integers(0, n_labels, (9, 10, 11)).astype(np.float32)
+            with mock.patch.object(scr, '_BOUNDARY_CHUNK', chunk):
+                self._check(seg, [14, 20, 7], f'{n_labels} labels')
+
+    def test_thin_and_scattered_labels_stay_on_the_corner_path(self):
+        """about 10 % boundary voxels, as in low resolution CT with 100 labels: must not fall back"""
+        from batchgenerators.augmentations.utils import resize_segmentation
+        rng = np.random.default_rng(16)
+        seg = np.zeros((40, 40, 40), np.float32)
+        for i in range(1, 30):
+            a, b = rng.integers(0, 36, 2)
+            seg[a:a + 2, b:b + 2] = i
+        with mock.patch('batchgenerators.augmentations.utils.resize_segmentation', wraps=resize_segmentation) as bg:
+            out = scr.resize_segmentation_corners(seg, [31, 31, 31], 'nearest')
+            self.assertFalse(bg.called)
+        self.assertTrue(np.array_equal(out, resize_segmentation(seg, [31, 31, 31], 1, seg_tiebreak='nearest')))
+
     def test_noise_like_maps_fall_back(self):
         from batchgenerators.augmentations.utils import resize_segmentation
         rng = np.random.default_rng(13)
