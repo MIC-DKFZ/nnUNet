@@ -7,7 +7,7 @@ detail is in [Changes that affect custom trainers](documentation/changes-for-cus
 
 The dates are the dates of the release tags.
 
-## 2.9.2 (unreleased)
+## 2.9.2 (2026-12-23)
 
 ### Requirements
 
@@ -16,16 +16,16 @@ The dates are the dates of the release tags.
 
 ### Fixed
 
-- `nnUNetv2_hub predict` could replace an input image with its segmentation, for example with `-i ct.nii.gz -o .`
-  (GitHub issue #3111). It now stops before it writes anything if an output would overwrite an input or if two cases
-  would be written to the same file. `HubModel.predict` and `predict_batch` do the same.
+- In 2.9.0 and 2.9.1, `nnUNetv2_hub predict` could replace an input image with its segmentation, for example with
+  `-i ct.nii.gz -o .` (GitHub issue #3111). It now stops before it writes anything if an output would overwrite an
+  input or if two cases would be written to the same file. `HubModel.predict` and `predict_batch` do the same.
 - `nnUNetv2_hub predict --classic --save_probabilities` now keeps the `<case>_properties.json` files. Without them, the
   probabilities could not be ensembled (GitHub PR #3120).
 - `convert_labelmap_to_one_hot` put labels into the wrong channels for torch tensors if the labels were not
   0, 1, 2, ... (GitHub PR #3119). nnU-Net only calls it with numpy arrays, so this affected only custom code.
 - `nnUNetTrainerDiceLoss` did not support the ignore label: training crashed with labels and optimized a wrong loss with
-  regions. The loss of `nnUNetTrainerCELoss` was NaN if a deep supervision output had no annotated voxels (GitHub PR
-  #3122). Without an ignore label nothing changes.
+  regions. The loss of `nnUNetTrainerCELoss` was NaN if a deep supervision output had no annotated voxels
+  (GitHub PR #3122). Without an ignore label nothing changes.
 
 ## 2.9.1 (2026-12-22)
 
