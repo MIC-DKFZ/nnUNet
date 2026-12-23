@@ -7,6 +7,18 @@ detail is in [Changes that affect custom trainers](documentation/changes-for-cus
 
 The dates are the dates of the release tags.
 
+## 2.9.3 (unreleased)
+
+### Added
+
+- Custom trainers can load weights or freeze layers in the new method `nnUNetTrainer._on_network_built` instead of
+  copying `initialize`. See [Changes that affect custom trainers][ct-pretrained].
+
+### Changed
+
+- `PretrainedTrainer`, `PretrainedTrainer_Primusx`, `DynamicPretrainedTrainer` and the trainers derived from them now use
+  `nnUNetTrainer.initialize`. Trainings do not change, but their hyperparameters are now sent to W&B as well.
+
 ## 2.9.2 (2026-12-23)
 
 ### Requirements
@@ -663,6 +675,7 @@ and to extend. See [What is different in v2?][v2-diff] and the
 - nnU-Net v1 and v2 can be installed side by side. Datasets (not trained models) can be converted from v1 with
   `nnUNetv2_convert_old_nnUNet_dataset`.
 
+[ct-pretrained]: documentation/changes-for-custom-trainers.md#pretrained-trainers-use-nnunettrainerinitialize-new-hook-_on_network_built
 [ct-reorient]: documentation/changes-for-custom-trainers.md#the-default-reader-reorients-to-ras-simpleitkiowithreorient
 [ct-sigusr1]: documentation/changes-for-custom-trainers.md#-num_gpus-x-the-launcher-passes-sigusr1-on-to-its-workers
 [ct-wandb]: documentation/changes-for-custom-trainers.md#ddp-wb-runs-on-global-rank-0-only
