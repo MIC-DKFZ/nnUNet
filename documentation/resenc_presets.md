@@ -61,6 +61,8 @@ data folder as the standard 2d and 3d_fullres configurations since the preproces
 3d_lowres differs and will be saved in a different folder to allow all configurations to coexist! If you are only
 planning to run 3d_fullres/2d and you already have this data preprocessed, you can just run
 `nnUNetv2_plan_experiment -d DATASET -pl nnUNetPlannerResEnc(M/L/XL)` to avoid preprocessing again!
+This does not apply with `-overwrite_target_spacing` or `-preprocessor_name`: the preprocessed data then differs, gets its
+own folder and has to be preprocessed.
 2. Now, just specify the correct plans when running `nnUNetv2_train`, `nnUNetv2_predict` etc. The interface is
 consistent across all nnU-Net commands: `-p nnUNetResEncUNet(M/L/XL)Plans`
 
