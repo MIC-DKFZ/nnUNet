@@ -96,6 +96,9 @@ class DC_and_BCE_loss(nn.Module):
             mask = None
 
         dc_loss = self.dc(net_output, target_regions, loss_mask=mask)
+        if self.weight_ce == 0:
+            return self.weight_dice * dc_loss
+
         target_regions = target_regions.float()
         if mask is not None:
             # the mask has one channel and is broadcast over all regions, so normalize by the number of unmasked
