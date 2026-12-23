@@ -5,12 +5,25 @@ from nnunetv2.training.loss.robust_ce_loss import RobustCrossEntropyLoss
 import numpy as np
 
 
+class _AnnotatedVoxelsCrossEntropyLoss(RobustCrossEntropyLoss):
+    """
+    RobustCrossEntropyLoss, but 0 instead of NaN (the mean over no voxels) if all voxels are ignored. With sparse
+    annotations this happens to the targets of the low resolution deep supervision outputs.
+    """
+    def forward(self, input: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        if (target == self.ignore_index).all():
+            # nothing annotated: no loss, but keep the graph connected
+            return input.sum() * 0
+        return super().forward(input, target)
+
+
 class nnUNetTrainerCELoss(nnUNetTrainer):
     def _build_loss(self):
         assert not self.label_manager.has_regions, "regions not supported by this trainer"
-        loss = RobustCrossEntropyLoss(
-            weight=None, ignore_index=self.label_manager.ignore_label if self.label_manager.has_ignore_label else -100
-        )
+        if self.label_manager.has_ignore_label:
+            loss = _AnnotatedVoxelsCrossEntropyLoss(weight=None, ignore_index=self.label_manager.ignore_label)
+        else:
+            loss = RobustCrossEntropyLoss(weight=None)
 
         # we give each output a weight which decreases exponentially (division by 2) as the resolution decreases
         # this gives higher resolution outputs more weight in the loss
