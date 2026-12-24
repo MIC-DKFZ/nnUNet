@@ -302,6 +302,8 @@ class nnUNetTrainer(object):
                     self.enable_deep_supervision
                 ).to(self.device)
 
+            self._on_network_built()
+
             self.optimizer, self.lr_scheduler = self.configure_optimizers()
 
             # compile network for free speedup
@@ -351,6 +353,11 @@ class nnUNetTrainer(object):
         else:
             raise RuntimeError("You have called self.initialize even though the trainer was already initialized. "
                                "That should not happen.")
+
+    def _on_network_built(self) -> None:
+        """Called by initialize() with the new network on its device, before the optimizer is created and the network is
+        compiled and wrapped in DDP. Override it to change the network at this point, for example to load pretrained
+        weights (PretrainedTrainer) or to freeze layers."""
 
     def _do_i_compile(self):
         # new default: compile is enabled!

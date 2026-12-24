@@ -14,6 +14,27 @@ if self.enable_deep_supervision:
     loss = DeepSupervisionWrapper(loss, self._get_deep_supervision_weights())
 ```
 
+## Pretrained trainers use `nnUNetTrainer.initialize`; new hook `_on_network_built`
+
+`PretrainedTrainer`, `PretrainedTrainer_Primusx` and `DynamicPretrainedTrainer` had their own copies of `initialize`.
+They now use `nnUNetTrainer.initialize`, so everything that is added there applies to them too. Trainings are the same as
+before. The hyperparameters are now also sent to the logger, as for all other trainers.
+
+`initialize` calls the new method `_on_network_built()` right after the network was built and moved to its device, before
+the optimizer is created and the network is compiled and wrapped in DDP. It does nothing in `nnUNetTrainer`. Trainers
+that load weights or freeze layers can override it instead of copying `initialize`:
+
+```python
+class MyTrainer(nnUNetTrainer):
+    def _on_network_built(self) -> None:
+        super()._on_network_built()
+        self.network.load_state_dict(...)
+```
+
+Trainers derived from one of the pretrained trainers that call `super().initialize()` or do not touch `initialize` need no
+change. A trainer with its own copy of `initialize` keeps working, but its copy does not call `_on_network_built`. To load
+the weights in another way, override `_load_pretrained_weights_into_network(**kwargs)`.
+
 ## Planning: 2D data gets 2D plans only
 
 When exactly one axis has size 1 in every case (after cropping to the nonzero region), the dataset is planned as 2D

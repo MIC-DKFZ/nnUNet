@@ -108,6 +108,96 @@ class TestPretrainedTrainersAtInference(unittest.TestCase):
         self.check('PretrainedTrainer_Primusx', PRIMUSX, [32, 48, 32], _primusx)
 
 
+class TestPretrainedTrainersInitialize(unittest.TestCase):
+    """The pretrained trainers are set up by nnUNetTrainer.initialize and load their weights in _on_network_built, before
+    the optimizer is created."""
+
+    def initialized(self, trainer_name, architecture, patch_size, build_reference, use_pretrained_weights=True):
+        """(trainer after initialize(), network whose weights are in the checkpoint)"""
+        from nnunetv2.training.nnUNetTrainer import nnUNetTrainer as trainer_module
+        from nnunetv2.training.nnUNetTrainer.pretraining import dynamicPretrainedTrainer, pretrainedTrainer, \
+            thrp_primusx_finetuning
+        cls = next(getattr(m, trainer_name) for m in (dynamicPretrainedTrainer, pretrainedTrainer,
+                                                      thrp_primusx_finetuning) if hasattr(m, trainer_name))
+        torch.manual_seed(0)
+        pretrained = build_reference(patch_size)
+        with tempfile.TemporaryDirectory() as tmp:
+            pre, res, ckpt = join(tmp, 'preprocessed'), join(tmp, 'results'), join(tmp, 'checkpoint.pth')
+            data_folder = join(pre, 'Dataset987_Pretrained', 'data')
+            maybe_mkdir_p(data_folder)
+            open(join(data_folder, 'case_0.b2nd'), 'w').close()  # tells the dataset class
+            info = {'checkpoint_path': ckpt, 'pt_num_in_channels': 1, 'pt_used_patchsize': patch_size,
+                    'key_to_encoder': pretrained.key_to_encoder, 'key_to_stem': pretrained.key_to_stem,
+                    'keys_to_in_proj': list(pretrained.keys_to_in_proj),
+                    'key_to_lpe': getattr(pretrained, 'key_to_lpe', None)}
+            torch.save({'network_weights': pretrained.state_dict(), 'nnssl_adaptation_plan': {
+                'key_to_encoder': info['key_to_encoder'], 'key_to_stem': info['key_to_stem'],
+                'keys_to_in_proj': info['keys_to_in_proj'], 'key_to_lpe': info['key_to_lpe'],
+                'pretrain_patch_size': list(patch_size),
+                'architecture_kwargs': {'n_stages': 3, 'kernel_sizes': [[3, 3, 3]] * 3}}}, ckpt)
+            plans = {'dataset_name': 'Dataset987_Pretrained', 'plans_name': 'ptPlans', 'pretrain_info': info,
+                     'continue_training': False, 'foreground_intensity_properties_per_channel': {},
+                     'configurations': {'3d_fullres': {
+                         'data_identifier': 'data', 'patch_size': patch_size, 'batch_size': 2, 'batch_dice': False,
+                         'spacing': [1., 1., 1.], 'normalization_schemes': ['ZScoreNormalization'],
+                         'architecture': architecture}}}
+            dataset_json = {'channel_names': {'0': 'CT'}, 'labels': {'background': 0, 'a': 1, 'b': 2},
+                            'file_ending': '.nii.gz'}
+            with mock.patch.dict(os.environ, {'nnUNet_preprocessed': pre, 'nnUNet_results': res,
+                                              'nnUNet_compile': 'f'}), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO):
+                trainer = cls(plans, '3d_fullres', 0, dataset_json, device=torch.device('cpu'))
+                trainer.use_pretrained_weights = use_pretrained_weights
+                torch.manual_seed(1)
+                trainer.initialize()
+        self.assertIs(cls.initialize, trainer_module.nnUNetTrainer.initialize)
+        return trainer, pretrained
+
+    def check(self, *args):
+        trainer, pretrained = self.initialized(*args)
+        self.assertTrue(trainer.was_initialized)
+        encoder = [k for k in pretrained.state_dict() if k.startswith(pretrained.key_to_encoder + '.')]
+        self.assertTrue(encoder)
+        own = trainer.network.state_dict()
+        for k in encoder:
+            self.assertTrue(torch.equal(own[k], pretrained.state_dict()[k]), k)
+        optimized = [p for g in trainer.optimizer.param_groups for p in g['params']]
+        self.assertEqual([id(p) for p in optimized], [id(p) for p in trainer.network.parameters()])
+
+        trainer, pretrained = self.initialized(*args, use_pretrained_weights=False)
+        own = trainer.network.state_dict()
+        self.assertFalse(all(torch.equal(own[k], pretrained.state_dict()[k]) for k in encoder))
+
+    def test_pretrained_trainer(self):
+        self.check('PretrainedTrainer', RESENC_UNET, [16, 32, 32], _resenc_unet)
+
+    def test_dynamic_pretrained_trainer(self):
+        self.check('DynamicPretrainedTrainer', RESENC_UNET, [16, 32, 32], _resenc_unet)
+
+    def test_primusx_trainer(self):
+        self.check('PretrainedTrainer_Primusx', PRIMUSX, [32, 48, 32], _primusx)
+
+    def test_order(self):
+        # custom trainers rely on it: _on_network_built, then the optimizer, then torch.compile
+        from nnunetv2.training.nnUNetTrainer.pretraining.pretrainedTrainer import PretrainedTrainer
+        calls = []
+
+        def record(name, function):
+            def wrapper(*args, **kwargs):
+                calls.append(name)
+                return function(*args, **kwargs)
+            return wrapper
+
+        with mock.patch.object(PretrainedTrainer, '_on_network_built',
+                               record('hook', PretrainedTrainer._on_network_built)), \
+                mock.patch.object(PretrainedTrainer, 'configure_optimizers',
+                                  record('optimizer', PretrainedTrainer.configure_optimizers)), \
+                mock.patch.object(PretrainedTrainer, '_do_i_compile', lambda trainer: True), \
+                mock.patch('torch.compile', record('compile', lambda module, *args, **kwargs: module)):
+            self.initialized('PretrainedTrainer', RESENC_UNET, [16, 32, 32], _resenc_unet)
+        self.assertEqual(calls[:3], ['hook', 'optimizer', 'compile'])  # the loss may be compiled as well
+        self.assertEqual(calls.count('hook'), 1)
+
 
 class TestDynamicPretrainedWeightLoading(unittest.TestCase):
     """
