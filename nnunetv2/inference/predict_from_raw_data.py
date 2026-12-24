@@ -888,11 +888,11 @@ def predict_entry_point_modelfolder():
                         help='Name of the checkpoint you want to use. Default: checkpoint_final.safetensors. If it '
                              'does not exist, the same name with .pth is used (models trained with older nnU-Net '
                              'versions have .pth checkpoints), and vice versa.')
-    parser.add_argument('-npp', type=int, required=False, default=3,
-                        help='Number of processes used for preprocessing. More is not always better. Beware of '
+    parser.add_argument('-npp', type=int, required=False, default=_getDefaultValue('nnUNet_npp', int, 3),
+                        help='Number of processes used for preprocessing (or set the nnUNet_npp environment variable). More is not always better. Beware of '
                              'out-of-RAM issues. Default: 3')
-    parser.add_argument('-nps', type=int, required=False, default=3,
-                        help='Number of processes used for segmentation export. More is not always better. Beware of '
+    parser.add_argument('-nps', type=int, required=False, default=_getDefaultValue('nnUNet_nps', int, 3),
+                        help='Number of processes used for segmentation export (or set the nnUNet_nps environment variable). More is not always better. Beware of '
                              'out-of-RAM issues. Default: 3')
     parser.add_argument('-prev_stage_predictions', type=str, required=False, default=None,
                         help='Folder containing the predictions of the previous stage. Required for cascaded models.')
