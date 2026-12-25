@@ -38,7 +38,8 @@ def _build_loss(trainer_class, is_ddp: bool):
     trainer = object.__new__(trainer_class)
     trainer.label_manager = LabelManager({'background': 0, 'a': 1, 'b': 2}, None)
     trainer.configuration_manager = SimpleNamespace(batch_dice=False)
-    trainer.device = torch.device('cpu')  # no torch.compile
+    trainer.device = torch.device('cpu')
+    trainer._do_i_compile = lambda: False  # whatever nnUNet_compile is set to
     trainer.is_ddp = is_ddp
     trainer.enable_deep_supervision = True
     trainer._get_deep_supervision_scales = lambda: SCALES

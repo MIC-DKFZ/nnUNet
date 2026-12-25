@@ -26,6 +26,10 @@ The dates are the dates of the release tags.
 - `nnUNetv2_find_best_configuration` crashed or could select a worse model if a label of `dataset.json` occurred in none
   of the evaluated cases (GitHub PR #3124). It now skips such labels when it ranks the models and when it decides about
   keeping only the largest foreground component. `summary.json` does not change.
+- Multi-GPU training without `torch.compile` crashed in the second iteration with `nnUNetTrainerCELoss`,
+  `nnUNetTrainerDiceLoss`, `nnUNetTrainerDiceCELoss_noSmooth` and the TopK loss trainers (GitHub PR #3125). Custom
+  trainers that set the last deep supervision weight to 0 have the same problem, see
+  [Changes that affect custom trainers][ct-ds-weights].
 
 ## 2.9.2 (2026-12-23)
 
@@ -683,6 +687,7 @@ and to extend. See [What is different in v2?][v2-diff] and the
 - nnU-Net v1 and v2 can be installed side by side. Datasets (not trained models) can be converted from v1 with
   `nnUNetv2_convert_old_nnUNet_dataset`.
 
+[ct-ds-weights]: documentation/changes-for-custom-trainers.md#nnunettrainer_get_deep_supervision_weights-the-deep-supervision-weights-for-a-custom-_build_loss
 [ct-pretrained]: documentation/changes-for-custom-trainers.md#pretrained-trainers-use-nnunettrainerinitialize-new-hook-_on_network_built
 [ct-reorient]: documentation/changes-for-custom-trainers.md#the-default-reader-reorients-to-ras-simpleitkiowithreorient
 [ct-sigusr1]: documentation/changes-for-custom-trainers.md#-num_gpus-x-the-launcher-passes-sigusr1-on-to-its-workers
