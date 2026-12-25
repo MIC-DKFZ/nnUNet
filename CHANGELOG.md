@@ -37,6 +37,8 @@ The dates are the dates of the release tags.
   plans now get their own data folder, `<plans_name>_<configuration>`. Existing plans files do not change. If you used
   these options, plan and preprocess again, and preprocess `nnUNetPlans` again if you still use it. See
   [Changes that affect custom trainers][ct-resenc-data].
+- The documentation showed the spacing file of a 3D TIFF in the wrong order (GitHub PR #3128). The order is z, y, x, for
+  example `[80.0, 7.6, 7.6]`. If you followed the old example, correct your files, then plan and preprocess again.
 
 ## 2.9.2 (2026-12-23)
 
