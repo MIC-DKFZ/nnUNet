@@ -42,6 +42,9 @@ The dates are the dates of the release tags.
 - `nnUNetv2_predict_from_modelfolder` (GitHub PR #3129), `nnUNetv2_predict_streaming` and `nnUNetv2_hub predict` ignored
   the environment variables `nnUNet_npp` and `nnUNet_nps`. Like `nnUNetv2_predict`, they now use them as the default
   number of processes for preprocessing and segmentation export. `-npp` and `-nps` still take precedence.
+- Preprocessing and prediction crashed for images that are thinner than half a voxel of the target spacing along an axis,
+  for example a single 1 mm slice with a target spacing of 3 mm (GitHub PR #3130). Resampling now keeps at least one voxel
+  per axis.
 
 ## 2.9.2 (2026-12-23)
 
