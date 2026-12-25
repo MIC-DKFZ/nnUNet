@@ -30,6 +30,11 @@ The dates are the dates of the release tags.
   `nnUNetTrainerDiceLoss`, `nnUNetTrainerDiceCELoss_noSmooth` and the TopK loss trainers (GitHub PR #3125). Custom
   trainers that set the last deep supervision weight to 0 have the same problem, see
   [Changes that affect custom trainers][ct-ds-weights].
+- Preprocessing a ResEnc plan with `-overwrite_target_spacing` or another `-preprocessor_name` replaced the preprocessed
+  2d and 3d_fullres data of `nnUNetPlans` without a warning, even with `-overwrite_plans_name` (GitHub PR #3126). Such
+  plans now get their own data folder, `<plans_name>_<configuration>`. Existing plans files do not change. If you used
+  these options, plan and preprocess again, and preprocess `nnUNetPlans` again if you still use it. See
+  [Changes that affect custom trainers][ct-resenc-data].
 
 ## 2.9.2 (2026-12-23)
 
@@ -687,6 +692,7 @@ and to extend. See [What is different in v2?][v2-diff] and the
 - nnU-Net v1 and v2 can be installed side by side. Datasets (not trained models) can be converted from v1 with
   `nnUNetv2_convert_old_nnUNet_dataset`.
 
+[ct-resenc-data]: documentation/changes-for-custom-trainers.md#resenc-planners-own-data-folder-with-a-custom-target-spacing-or-preprocessor
 [ct-ds-weights]: documentation/changes-for-custom-trainers.md#nnunettrainer_get_deep_supervision_weights-the-deep-supervision-weights-for-a-custom-_build_loss
 [ct-pretrained]: documentation/changes-for-custom-trainers.md#pretrained-trainers-use-nnunettrainerinitialize-new-hook-_on_network_built
 [ct-reorient]: documentation/changes-for-custom-trainers.md#the-default-reader-reorients-to-ras-simpleitkiowithreorient
