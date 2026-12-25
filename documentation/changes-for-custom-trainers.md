@@ -1,5 +1,22 @@
 # Changes that affect custom trainers
 
+## The U-Nets run in channels-last memory format
+
+With torch >= 2.5, `nnUNetTrainer.initialize` (on GPUs of the Ampere generation or newer) and the predictors (there and
+on the CPU) convert the U-Nets of dynamic_network_architectures with `convert_to_channels_last`
+(`nnunetv2/utilities/channels_last.py`), because cuDNN and oneDNN otherwise convert the input and output of every
+convolution. The network object, its parameters and its state dict stay the same, and its inputs and outputs stay
+contiguous. Other networks, also subclasses of these U-Nets, are not touched.
+
+- Code that calls parts of the network directly (`self.network.encoder(x)`) or hooks into its layers gets channels-last
+  features. `.view()` across the channel dimension raises an error on them: use `.reshape()`. The instance norms are
+  subclasses of `nn.InstanceNorm2d` / `nn.InstanceNorm3d`.
+- A trainer that compiles the network itself should pass `options=compile_options(self.network)` to `torch.compile`.
+- A trainer that loads the state of its optimizer without `_load_optimizer_state` must call
+  `match_optimizer_state_memory_format(self.optimizer)` afterwards. Checkpoints store the state contiguous, and with that
+  fused optimizers raise an error or silently combine the values of different weights.
+- A trainer opts out by returning `False` from `_use_channels_last`.
+
 ## ResEnc planners: own data folder with a custom target spacing or preprocessor
 
 `ResEncUNetPlanner.generate_data_identifier` (also used by `nnUNetPlannerResEncM/L/XL`) returns `nnUNetPlans_2d` and
