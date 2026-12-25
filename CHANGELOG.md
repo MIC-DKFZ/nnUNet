@@ -19,6 +19,11 @@ The dates are the dates of the release tags.
 - `PretrainedTrainer`, `PretrainedTrainer_Primusx`, `DynamicPretrainedTrainer` and the trainers derived from them now use
   `nnUNetTrainer.initialize`. Trainings do not change, but their hyperparameters are now sent to W&B as well.
 
+### Fixed
+
+- `ZScoreNormalization` with `target_dtype=np.float16` overflowed and returned only zeros for images with typical MRI
+  intensities (GitHub PR #3131). nnU-Net itself normalizes in float32, so this affected only custom code.
+
 ## 2.9.2 (2026-12-23)
 
 ### Requirements
