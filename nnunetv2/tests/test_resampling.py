@@ -7,7 +7,8 @@ from batchgenerators.augmentations.utils import resize_segmentation
 from scipy.ndimage import map_coordinates
 from skimage.transform import resize
 
-from nnunetv2.preprocessing.resampling.default_resampling import resample_data_or_seg
+from nnunetv2.preprocessing.resampling.default_resampling import compute_new_shape, resample_data_or_seg, \
+    resample_data_or_seg_to_shape
 
 
 def _legacy_out_of_plane(reshaped_here: np.ndarray, new_shape, order_z: int) -> np.ndarray:
@@ -76,6 +77,33 @@ def _reference_resample(data, new_shape, is_seg=False, axis=None, order=3, do_se
             indices = np.clip(np.floor(coords + 0.5).astype(np.intp), 0, reshaped_here.shape[axis] - 1)
             reshaped_final[c] = reshaped_here.take(indices, axis=axis)
     return reshaped_final
+
+
+class TestComputeNewShape(unittest.TestCase):
+    def test_every_axis_keeps_at_least_one_voxel(self):
+        # 1 mm (and, at exactly half a voxel, 1.5 mm) slices resampled to 3 mm: this used to round to 0 slices
+        for spacing_z in (1., 1.4, 1.5):
+            np.testing.assert_array_equal(compute_new_shape((1, 64, 48), (spacing_z, 1., 1.), (3., 1., 1.)),
+                                          (1, 64, 48))
+        np.testing.assert_array_equal(compute_new_shape((64, 2, 48), (1., 1., 1.), (1., 5., 1.)), (64, 1, 48))
+
+    def test_other_shapes_are_rounded_as_before(self):
+        np.testing.assert_array_equal(compute_new_shape((20, 64, 48), (1., .8, .8), (3., 1., 1.)), (7, 51, 38))
+
+    def test_thin_images_can_be_resampled(self):
+        rng = np.random.default_rng(0)
+        for shape, target_spacing in (((1, 24, 20), (3., 1., 1.)), ((1, 24, 20), (3., 1.2, 1.2)),
+                                      ((2, 24, 20), (5., 1., 1.)), ((1, 24, 20), (2.5, 1., 1.))):
+            spacing = (1., 1., 1.)
+            new_shape = compute_new_shape(shape, spacing, target_spacing)
+            image = rng.normal(size=(1, *shape)).astype(np.float32)
+            seg = rng.integers(0, 3, size=(1, *shape)).astype(np.int8)
+            for data, kwargs in ((image, {'is_seg': False, 'order': 3}), (seg, {'is_seg': True, 'order': 1})):
+                with self.subTest(shape=shape, target_spacing=target_spacing, **kwargs):
+                    out = resample_data_or_seg_to_shape(data, new_shape, spacing, target_spacing, order_z=0,
+                                                        force_separate_z=None, **kwargs)
+                    self.assertEqual(out.shape, (1, 1, *new_shape[1:]))
+                    self.assertTrue(np.all(np.isfinite(out)))
 
 
 class TestOutOfPlaneGatherMatchesCoordinateMap(unittest.TestCase):
