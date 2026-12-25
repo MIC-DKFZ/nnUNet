@@ -12,6 +12,7 @@ from nnunetv2.configuration import default_num_processes
 from nnunetv2.evaluation.accumulate_cv_results import accumulate_cv_results
 from nnunetv2.evaluation.evaluate_predictions import region_or_label_to_mask, compute_metrics_on_folder, \
     load_summary_json, label_or_region_to_key
+from nnunetv2.hub.results import ranking_dice
 from nnunetv2.imageio.base_reader_writer import BaseReaderWriter
 from nnunetv2.paths import nnUNet_raw
 from nnunetv2.utilities.file_path_utilities import folds_tuple_to_string
@@ -179,7 +180,9 @@ def determine_postprocessing(folder_predictions: str,
         # prefer to do it this way
         baseline_results = load_summary_json(join(folder_predictions, 'summary.json'))
         pp_results = load_summary_json(join(output_here, 'summary.json'))
-        do_this = pp_results['foreground_mean']['Dice'] > baseline_results['foreground_mean']['Dice']
+        # not foreground_mean: it is NaN if a label never occurs, and then no comparison would ever be True
+        dice_before, dice_after = ranking_dice(baseline_results), ranking_dice(pp_results)
+        do_this = dice_before is not None and dice_after > dice_before
         if do_this:
             for class_id in pp_results['mean'].keys():
                 if pp_results['mean'][class_id]['Dice'] < baseline_results['mean'][class_id]['Dice']:
@@ -187,8 +190,7 @@ def determine_postprocessing(folder_predictions: str,
                     break
         if do_this:
             print(f'Results were improved by removing all but the largest foreground region. '
-                  f'Mean dice before: {round(baseline_results["foreground_mean"]["Dice"], 5)} '
-                  f'after: {round(pp_results["foreground_mean"]["Dice"], 5)}')
+                  f'Mean dice before: {round(dice_before, 5)} after: {round(dice_after, 5)}')
             source = output_here
             pp_fns.append(pp_fn)
             pp_fn_kwargs.append(kwargs)

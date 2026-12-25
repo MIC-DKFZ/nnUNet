@@ -24,6 +24,9 @@ nnUNetv2_find_best_configuration 123 -c 2d 3d_fullres 3d_lowres
 - pairwise ensembles, unless `--disable_ensembling` is used
 - postprocessing based on connected-component removal
 
+Models are ranked by their mean Dice over the foreground labels (or regions) in the pooled cross-validation. Labels that
+occur in no reference segmentation of the evaluated folds are skipped.
+
 ## Output
 
 The command prints the recommended inference commands and also writes:

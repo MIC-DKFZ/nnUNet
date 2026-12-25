@@ -10,6 +10,7 @@ from nnunetv2.configuration import default_num_processes
 from nnunetv2.ensembling.ensemble import ensemble_crossvalidations
 from nnunetv2.evaluation.accumulate_cv_results import accumulate_cv_results
 from nnunetv2.evaluation.evaluate_predictions import compute_metrics_on_folder, load_summary_json
+from nnunetv2.hub.results import ranking_dice
 from nnunetv2.paths import nnUNet_preprocessed, nnUNet_results
 from nnunetv2.postprocessing.remove_connected_components import determine_postprocessing
 from nnunetv2.utilities.file_path_utilities import maybe_convert_to_dataset_name, get_output_folder, \
@@ -102,7 +103,7 @@ def find_best_configuration(dataset_name_or_id,
         accumulate_cv_results(output_folder, merged_output_folder, folds, num_processes, overwrite)
         all_results[identifier] = {
             'source': merged_output_folder,
-            'result': load_summary_json(join(merged_output_folder, 'summary.json'))['foreground_mean']['Dice'],
+            'result': ranking_dice(load_summary_json(join(merged_output_folder, 'summary.json'))),
             'models': [m]
         }
 
@@ -138,9 +139,14 @@ def find_best_configuration(dataset_name_or_id,
                 all_results[identifier] = \
                     {
                     'source': output_folder_ensemble,
-                    'result': load_summary_json(join(output_folder_ensemble, 'summary.json'))['foreground_mean']['Dice'],
+                    'result': ranking_dice(load_summary_json(join(output_folder_ensemble, 'summary.json'))),
                     'models': [m1, m2]
                     }
+
+    # ranking_dice skips labels that never occur in the reference. foreground_mean is NaN for those, which cannot be ranked
+    if any(i['result'] is None for i in all_results.values()):
+        raise RuntimeError(f'{dataset_name}: Cannot compare the models because the reference segmentations of the '
+                           f'requested folds contain no foreground')
 
     # pick best and report inference command
     best_score = max([i['result'] for i in all_results.values()])
@@ -172,7 +178,8 @@ def find_best_configuration(dataset_name_or_id,
         'all_results': {i: j['result'] for i, j in all_results.items()},
         'best_model_or_ensemble': {
             'result_on_crossval_pre_pp': all_results[best_key]["result"],
-            'result_on_crossval_post_pp': load_json(join(all_results[best_key]['source'], 'postprocessed', 'summary.json'))['foreground_mean']['Dice'],
+            'result_on_crossval_post_pp': ranking_dice(
+                load_summary_json(join(all_results[best_key]['source'], 'postprocessed', 'summary.json'))),
             'postprocessing_file': join(all_results[best_key]['source'], 'postprocessing.json'),
             'some_plans_file': join(all_results[best_key]['source'], 'plans.json'),
             # just needed for label handling, can

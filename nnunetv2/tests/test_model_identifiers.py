@@ -46,7 +46,9 @@ class TestFindBestConfigurationSelectedModels(unittest.TestCase):
 
     def _run(self, models, dice_single, dice_ensemble):
         def fake_summary(path):
-            return {'foreground_mean': {'Dice': dice_ensemble if 'ensemble___' in path else dice_single}}
+            dice = dice_ensemble if 'ensemble___' in path else dice_single
+            return {'foreground_mean': {'Dice': dice}, 'mean': {1: {'Dice': dice}},
+                    'metric_per_case': [{'metrics': {1: {'Dice': dice, 'n_ref': 1}}}]}
 
         with mock.patch.multiple(
                 find_best_configuration_module,
@@ -54,7 +56,7 @@ class TestFindBestConfigurationSelectedModels(unittest.TestCase):
                 get_output_folder=lambda d, tr, pl, c, fold=None: f'/results/{d}/{tr}__{pl}__{c}',
                 filter_available_models=lambda m, d: list(m),
                 load_summary_json=fake_summary,
-                load_json=lambda f: {'file_ending': '.nii.gz', 'foreground_mean': {'Dice': 1.}},
+                load_json=lambda f: {'file_ending': '.nii.gz'},
                 accumulate_cv_results=mock.DEFAULT, ensemble_crossvalidations=mock.DEFAULT,
                 PlansManager=mock.DEFAULT, compute_metrics_on_folder=mock.DEFAULT,
                 determine_postprocessing=mock.DEFAULT, save_json=mock.DEFAULT,
