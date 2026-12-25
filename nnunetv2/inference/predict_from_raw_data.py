@@ -20,7 +20,7 @@ from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 from tqdm import tqdm
 
-from nnunetv2.configuration import default_num_processes
+from nnunetv2.configuration import _getDefaultValue, default_num_processes
 from nnunetv2.inference.data_iterators import PreprocessAdapterFromNpy, preprocessing_iterator_fromfiles, \
     preprocessing_iterator_fromnpy
 from nnunetv2.inference.export_prediction import export_prediction_from_logits, \
@@ -846,13 +846,6 @@ class nnUNetPredictor(object):
         empty_cache(self.device)
         return ret
 
-def _getDefaultValue(env: str, dtype: type, default: any,) -> any:
-    try:
-        val = dtype(os.environ.get(env) or default)
-    except:
-        val = default
-    return val
-
 def predict_entry_point_modelfolder():
     import argparse
     parser = argparse.ArgumentParser(description='Use this to run inference with nnU-Net. This function is used when '
@@ -889,11 +882,11 @@ def predict_entry_point_modelfolder():
                              'does not exist, the same name with .pth is used (models trained with older nnU-Net '
                              'versions have .pth checkpoints), and vice versa.')
     parser.add_argument('-npp', type=int, required=False, default=_getDefaultValue('nnUNet_npp', int, 3),
-                        help='Number of processes used for preprocessing (or set the nnUNet_npp environment variable). More is not always better. Beware of '
-                             'out-of-RAM issues. Default: 3')
+                        help='Number of processes used for preprocessing. More is not always better. Beware of '
+                             'out-of-RAM issues. Default: 3, or the environment variable nnUNet_npp if it is set')
     parser.add_argument('-nps', type=int, required=False, default=_getDefaultValue('nnUNet_nps', int, 3),
-                        help='Number of processes used for segmentation export (or set the nnUNet_nps environment variable). More is not always better. Beware of '
-                             'out-of-RAM issues. Default: 3')
+                        help='Number of processes used for segmentation export. More is not always better. Beware of '
+                             'out-of-RAM issues. Default: 3, or the environment variable nnUNet_nps if it is set')
     parser.add_argument('-prev_stage_predictions', type=str, required=False, default=None,
                         help='Folder containing the predictions of the previous stage. Required for cascaded models.')
     parser.add_argument('-device', type=str, default='cuda', required=False,
@@ -996,10 +989,10 @@ def predict_entry_point():
                              'versions have .pth checkpoints), and vice versa.')
     parser.add_argument('-npp', type=int, required=False, default=_getDefaultValue('nnUNet_npp', int, 3),
                         help='Number of processes used for preprocessing. More is not always better. Beware of '
-                             'out-of-RAM issues. Default: 3')
+                             'out-of-RAM issues. Default: 3, or the environment variable nnUNet_npp if it is set')
     parser.add_argument('-nps', type=int, required=False, default=_getDefaultValue('nnUNet_nps', int, 3),
                         help='Number of processes used for segmentation export. More is not always better. Beware of '
-                             'out-of-RAM issues. Default: 3')
+                             'out-of-RAM issues. Default: 3, or the environment variable nnUNet_nps if it is set')
     parser.add_argument('-prev_stage_predictions', type=str, required=False, default=None,
                         help='Folder containing the predictions of the previous stage. Required for cascaded models.')
     parser.add_argument('-num_parts', type=int, required=False, default=1,

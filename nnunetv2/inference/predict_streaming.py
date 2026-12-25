@@ -85,6 +85,7 @@ from acvl_utils.cropping_and_padding.padding import pad_nd_image
 from batchgenerators.utilities.file_and_folder_operations import join, load_json, maybe_mkdir_p, save_json
 from torch.nn import functional as F
 
+from nnunetv2.configuration import _getDefaultValue
 from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 from nnunetv2.inference.streaming_pipeline import WORKER_DIED_MESSAGE, CaseFailure, PreprocessingIterator, \
     collect_results, load_and_preprocess, load_npy_case, new_pool, shutdown_pools, timed_export, write_segmentation, \
@@ -1784,10 +1785,12 @@ def predict_entry_point_streaming():
                         help='Name of the checkpoint to use. Default: checkpoint_final.safetensors. If it does not '
                              'exist, the same name with .pth is used (models trained with older nnU-Net versions have '
                              '.pth checkpoints), and vice versa.')
-    parser.add_argument('-npp', type=int, required=False, default=3,
-                        help='Number of processes used for preprocessing. Default: 3')
-    parser.add_argument('-nps', type=int, required=False, default=3,
-                        help='Number of processes used for segmentation export (writing). Default: 3')
+    parser.add_argument('-npp', type=int, required=False, default=_getDefaultValue('nnUNet_npp', int, 3),
+                        help='Number of processes used for preprocessing. Default: 3, or the environment variable '
+                             'nnUNet_npp if it is set')
+    parser.add_argument('-nps', type=int, required=False, default=_getDefaultValue('nnUNet_nps', int, 3),
+                        help='Number of processes used for segmentation export (writing). Default: 3, or the '
+                             'environment variable nnUNet_nps if it is set')
     parser.add_argument('-num_parts', type=int, required=False, default=1,
                         help='Number of separate nnUNetv2_predict_streaming calls you will make. Default: 1')
     parser.add_argument('-part_id', type=int, required=False, default=0,

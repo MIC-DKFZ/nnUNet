@@ -8,3 +8,11 @@ ANISO_THRESHOLD = 3  # determines when a sample is considered anisotropic (3 mea
 # resolution axis must be 3x as large as the next largest spacing)
 
 default_n_proc_DA = get_allowed_n_proc_DA()
+
+
+def _getDefaultValue(env: str, dtype: type, default: any) -> any:
+    """The value of the environment variable env, or default if it is not set or not a valid dtype."""
+    try:
+        return dtype(os.environ.get(env) or default)
+    except ValueError:
+        return default

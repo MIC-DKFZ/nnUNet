@@ -3,6 +3,7 @@ import argparse
 import os
 import sys
 
+from nnunetv2.configuration import _getDefaultValue
 from nnunetv2.hub.registry import DEFAULT_REGISTRY
 from nnunetv2.hub.results import cv_dice_text
 
@@ -401,8 +402,11 @@ def main():
                     help='use nnUNetPredictor instead of the streaming predictor. With --tta and -f FOLD it '
                          'reproduces that fold\'s uploaded cross-validation predictions bit for bit; needs more '
                          'memory for many classes / large images')
-    pr.add_argument('-npp', type=int, default=3, help='processes for preprocessing')
-    pr.add_argument('-nps', type=int, default=3, help='processes for segmentation export')
+    pr.add_argument('-npp', type=int, default=_getDefaultValue('nnUNet_npp', int, 3),
+                    help='processes for preprocessing. Default: 3, or the environment variable nnUNet_npp if it is set')
+    pr.add_argument('-nps', type=int, default=_getDefaultValue('nnUNet_nps', int, 3),
+                    help='processes for segmentation export. Default: 3, or the environment variable nnUNet_nps if it '
+                         'is set')
     pr.add_argument('--registry', default=DEFAULT_REGISTRY)
     pr.set_defaults(func=_predict)
 
