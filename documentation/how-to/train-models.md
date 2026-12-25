@@ -48,6 +48,42 @@ If you already trained without `--npz`, you can rerun validation:
 nnUNetv2_train DATASET_NAME_OR_ID CONFIGURATION FOLD --val --npz
 ```
 
+## Left and right structures
+
+By default, nnU-Net mirrors images along all axes, during training and for test-time augmentation. Mirrored from left to
+right, the left kidney appears on the right side of the image but keeps the label of the left kidney. The network can
+often tell the sides apart by the surrounding anatomy, but not always: paired structures such as kidneys, teeth or
+parotid glands can get the label of the other side.
+
+If your labels separate left from right, train without left/right mirroring:
+
+```bash
+nnUNetv2_train DATASET_NAME_OR_ID 3d_fullres 0 -tr nnUNetTrainer_onlyMirror01
+```
+
+`nnUNetTrainer_onlyMirror01` mirrors 3D patches along axes 0 and 1 only. Which axis is left/right depends on
+`transpose_forward` in the plans file (for example `nnUNet_preprocessed/DatasetXXX_Name/nnUNetPlans.json`):
+
+| `transpose_forward` | left/right axis | trainer |
+|---|---|---|
+| `[0, 1, 2]` or `[1, 0, 2]` | 2 | `nnUNetTrainer_onlyMirror01` |
+| `[2, 0, 1]` | 0 | `nnUNetTrainerNoMirroring` |
+
+- `[2, 0, 1]` means that the voxel spacing is largest from left to right, for example in brain MRI with sagittal slices.
+  `nnUNetTrainer_onlyMirror01` would still mirror left and right there, so use `nnUNetTrainerNoMirroring`, which does
+  not mirror at all.
+- The table is for images that are reoriented to RAS (`SimpleITKIOWithReorient` in the plans file). This is the default
+  for new NIfTI, NRRD and MHA datasets since nnU-Net 2.9.0 (see
+  [Supported file formats](../dataset_format.md#supported-file-formats)). With other readers, the left/right axis
+  depends on how your images are stored. If you are not sure, use `nnUNetTrainerNoMirroring`.
+- Where the table allows it, prefer `nnUNetTrainer_onlyMirror01`. On ToothFairy2, disabling only left/right mirroring
+  worked better than disabling mirroring entirely (see
+  [Scaling nnU-Net for CBCT Segmentation](https://arxiv.org/abs/2411.17213)).
+- Inference uses the mirror axes of the training, so you do not need `--disable_tta`. That flag also does not repair a
+  model that was trained with left/right mirroring.
+- Use the same trainer for all configurations and pass it to `nnUNetv2_find_best_configuration` and `nnUNetv2_predict`
+  with `-tr`.
+
 ## Device selection
 
 Use `-device` to choose `cpu`, `cuda`, or `mps`.

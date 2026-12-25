@@ -80,6 +80,9 @@ nnU-Net works on the voxel arrays of the images. If the cases of a dataset are s
 the axes in a different order. A model trained on such arrays can, for example, swap left and right. This is why the
 default reader reorients every 3D image to RAS. It writes predictions back in the orientation of the input image.
 
+Reorienting does not change the mirroring that nnU-Net applies during training. If your labels separate left from right,
+see [Left and right structures](how-to/train-models.md#left-and-right-structures).
+
 The reader that was used is stored in the plans, so a trained model always reads images like its training data was
 read. The dataset fingerprint also names its reader, and the planner uses the same one. Fingerprints extracted before
 nnU-Net 2.9.0 do not name one: plans made from them keep using SimpleITKIO, so they match the plans made before. To

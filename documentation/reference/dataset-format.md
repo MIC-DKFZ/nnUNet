@@ -69,6 +69,8 @@ The most important fields are:
 Notes:
 
 - `labels` map from label name to integer.
+- If left and right structures have separate labels, train without left/right mirroring (see
+  [Left and right structures](../how-to/train-models.md#left-and-right-structures)).
 - `channel_names` influence normalization behavior.
 - `file_ending` defines both training and inference file format.
 - `overwrite_image_reader_writer` is optional for selecting a specific reader/writer.
