@@ -226,11 +226,12 @@ There is a utility with which you can generate the dataset.json automatically. Y
 See our examples in [dataset_conversion](../nnunetv2/dataset_conversion) for how to use it. And read its documentation!
 
 As described above, a json file that contains spacing information is required for TIFF files.
+The spacing must have the same order as the axes of the array returned by `tifffile.imread`: z, y, x.
 An example for a 3D TIFF stack with units corresponding to 7.6 in x and y, 80 in z is:
 
 ```
 {
-    "spacing": [7.6, 7.6, 80.0]
+    "spacing": [80.0, 7.6, 7.6]
 }
 ```
 
