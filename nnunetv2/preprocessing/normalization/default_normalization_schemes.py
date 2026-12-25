@@ -38,7 +38,10 @@ class ZScoreNormalization(ImageNormalization):
         default.
         """
         eps = 1e-8 if not self.target_dtype == np.float16 else 1e-4
-        image = image.astype(self.target_dtype, copy=False)
+        # Half precision can overflow even when only the sum of squared
+        # deviations exceeds its range. Cast back after normalization.
+        work_dtype = np.float32 if self.target_dtype == np.float16 else self.target_dtype
+        image = image.astype(work_dtype, copy=work_dtype != self.target_dtype)
         if self.use_mask_for_norm:
             assert seg is not None, ("use_mask_for_norm is set, please provide a mask for the nonzero areas of the "
                                      "image via seg. The mask will be computed as `mask = seg >= 0`. You can use "
@@ -57,7 +60,7 @@ class ZScoreNormalization(ImageNormalization):
             std = image.std()
             image -= mean
             image /= (max(std, eps))
-        return image
+        return image.astype(self.target_dtype, copy=False)
 
 
 class CTNormalization(ImageNormalization):
