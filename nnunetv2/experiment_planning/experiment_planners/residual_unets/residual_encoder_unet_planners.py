@@ -35,7 +35,9 @@ class ResEncUNetPlanner(ExperimentPlanner):
         same name. In order to distinguish the associated data we need a data identifier that reflects not just the
         config but also the plans it originates from
         """
-        if configuration_name == '2d' or configuration_name == '3d_fullres':
+        same_data_as_default = self.overwrite_target_spacing is None and not self.suppress_transpose and \
+            self.preprocessor_name == 'DefaultPreprocessor'
+        if same_data_as_default and configuration_name in ('2d', '3d_fullres'):
             # we do not deviate from ExperimentPlanner so we can reuse its data
             return 'nnUNetPlans' + '_' + configuration_name
         else:

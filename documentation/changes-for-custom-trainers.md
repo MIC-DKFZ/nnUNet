@@ -1,5 +1,16 @@
 # Changes that affect custom trainers
 
+## ResEnc planners: own data folder with a custom target spacing or preprocessor
+
+`ResEncUNetPlanner.generate_data_identifier` (also used by `nnUNetPlannerResEncM/L/XL`) returns `nnUNetPlans_2d` and
+`nnUNetPlans_3d_fullres` only if the preprocessed data is that of the default planner. With `overwrite_target_spacing`, a
+`preprocessor_name` other than `DefaultPreprocessor` or `suppress_transpose` it now returns
+`<plans_name>_<configuration>`. Before, preprocessing such a plan replaced the data of `nnUNetPlans`.
+
+- Plans that exist are not changed. After re-planning with one of these options, preprocess again.
+- A planner that inherits from these classes and always passes one of these options gets its own folder as well. To keep
+  sharing `nnUNetPlans_*`, override `generate_data_identifier`.
+
 ## `nnUNetTrainer._get_deep_supervision_weights`: the deep supervision weights for a custom `_build_loss`
 
 `_build_loss` used to compute the weights of the deep supervision outputs inline. They now come from the new method
