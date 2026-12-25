@@ -56,7 +56,8 @@ def compute_new_shape(old_shape: Union[Tuple[int, ...], List[int], np.ndarray],
                       new_spacing: Union[Tuple[float, ...], List[float], np.ndarray]) -> np.ndarray:
     assert len(old_spacing) == len(old_shape)
     assert len(old_shape) == len(new_spacing)
-    new_shape = np.array([int(round(i / j * k)) for i, j, k in zip(old_spacing, new_spacing, old_shape)])
+    # at least one voxel per axis: an image that is thinner than half a target voxel would round to 0
+    new_shape = np.array([max(1, int(round(i / j * k))) for i, j, k in zip(old_spacing, new_spacing, old_shape)])
     return new_shape
 
 
