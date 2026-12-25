@@ -1,6 +1,7 @@
 from batchgenerators.utilities.file_and_folder_operations import join
 from typing import Any
 from pathlib import Path
+import math
 import shutil
 import os
 
@@ -71,8 +72,16 @@ class MetaLogger(object):
 
         # handle the ema_fg_dice special case! It is automatically logged when we add a new mean_fg_dice
         if key == 'mean_fg_dice':
-            new_ema_pseudo_dice = self.get_value('ema_fg_dice', step=step-1) * 0.9 + 0.1 * value \
-                if len(self.get_value('ema_fg_dice', step=None)) > 0 else value
+            previous_ema = self.get_value('ema_fg_dice', step=step-1) \
+                if len(self.get_value('ema_fg_dice', step=None)) > 0 else float('nan')
+            # mean_fg_dice is NaN if an epoch had no foreground at all, neither in the reference nor predicted. Such an
+            # epoch says nothing about the Dice. It must not enter the EMA, which would stay NaN from then on
+            if math.isnan(previous_ema):
+                new_ema_pseudo_dice = value
+            elif math.isnan(value):
+                new_ema_pseudo_dice = previous_ema
+            else:
+                new_ema_pseudo_dice = previous_ema * 0.9 + 0.1 * value
             self.log('ema_fg_dice', new_ema_pseudo_dice, step)
 
     def log_summary(self, key: str, value: Any):
