@@ -23,6 +23,9 @@ The dates are the dates of the release tags.
 
 - `ZScoreNormalization` with `target_dtype=np.float16` overflowed and returned only zeros for images with typical MRI
   intensities (GitHub PR #3131). nnU-Net itself normalizes in float32, so this affected only custom code.
+- `nnUNetv2_find_best_configuration` crashed or could select a worse model if a label of `dataset.json` occurred in none
+  of the evaluated cases (GitHub PR #3124). It now skips such labels when it ranks the models and when it decides about
+  keeping only the largest foreground component. `summary.json` does not change.
 
 ## 2.9.2 (2026-12-23)
 
