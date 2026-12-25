@@ -1,5 +1,19 @@
 # Changes that affect custom trainers
 
+## `nnUNetTrainer._get_deep_supervision_weights`: the deep supervision weights for a custom `_build_loss`
+
+`_build_loss` used to compute the weights of the deep supervision outputs inline. They now come from the new method
+`_get_deep_supervision_weights`. The values are the same as before. The loss trainers in `variants/loss` use it too. They
+used to set the last weight to 0, also under DDP, so without `torch.compile` multi-GPU training stopped in the second
+iteration with `Expected to have finished reduction in the prior iteration before starting a new one`.
+
+A custom trainer that copied `weights[-1] = 0` into its `_build_loss` has the same problem. Replace the computation:
+
+```python
+if self.enable_deep_supervision:
+    loss = DeepSupervisionWrapper(loss, self._get_deep_supervision_weights())
+```
+
 ## Pretrained trainers use `nnUNetTrainer.initialize`; new hook `_on_network_built`
 
 `PretrainedTrainer`, `PretrainedTrainer_Primusx` and `DynamicPretrainedTrainer` had their own copies of `initialize`.
