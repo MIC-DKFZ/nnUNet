@@ -51,11 +51,12 @@ nnUNetv2_train DATASET_NAME_OR_ID CONFIGURATION FOLD --val --npz
 ## Left and right structures
 
 By default, nnU-Net mirrors images along all axes, during training and for test-time augmentation. Mirrored from left to
-right, the left kidney appears on the right side of the image but keeps the label of the left kidney. The network can
-often tell the sides apart by the surrounding anatomy, but not always: paired structures such as kidneys, teeth or
-parotid glands can get the label of the other side.
+right, the left kidney appears on the right side of the image but keeps the label of the left kidney. Usually this is no
+problem, because the network can tell the sides apart by the surrounding anatomy. Where such cues are missing, for
+example in images of the jaw or of the head and neck, structures such as teeth or parotid glands can get the label of
+the other side.
 
-If your labels separate left from right, train without left/right mirroring:
+If your model mixes up left and right, or your images show few such cues, train without left/right mirroring:
 
 ```bash
 nnUNetv2_train DATASET_NAME_OR_ID 3d_fullres 0 -tr nnUNetTrainer_onlyMirror01
@@ -74,8 +75,9 @@ nnUNetv2_train DATASET_NAME_OR_ID 3d_fullres 0 -tr nnUNetTrainer_onlyMirror01
   not mirror at all.
 - The table is for images that are reoriented to RAS (`SimpleITKIOWithReorient` in the plans file). This is the default
   for new NIfTI, NRRD and MHA datasets since nnU-Net 2.9.0 (see
-  [Supported file formats](../dataset_format.md#supported-file-formats)). With other readers, the left/right axis
-  depends on how your images are stored. If you are not sure, use `nnUNetTrainerNoMirroring`.
+  [Supported file formats](../dataset_format.md#supported-file-formats)). It relies on the orientation in the image
+  headers, so that has to be correct. With other readers, the left/right axis depends on how your images are stored. If
+  you are not sure, use `nnUNetTrainerNoMirroring`.
 - Where the table allows it, prefer `nnUNetTrainer_onlyMirror01`. On ToothFairy2, disabling only left/right mirroring
   worked better than disabling mirroring entirely (see
   [Scaling nnU-Net for CBCT Segmentation](https://arxiv.org/abs/2411.17213)).

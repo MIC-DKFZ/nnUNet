@@ -13,6 +13,8 @@ The dates are the dates of the release tags.
 
 - Custom trainers can load weights or freeze layers in the new method `nnUNetTrainer._on_network_built` instead of
   copying `initialize`. See [Changes that affect custom trainers][ct-pretrained].
+- The documentation explains when to train without left/right mirroring and which trainer to use for it (GitHub PR #3127).
+  See [Left and right structures](documentation/how-to/train-models.md#left-and-right-structures).
 
 ### Changed
 
