@@ -692,8 +692,8 @@ class nnUNetPredictor(object):
 
             # predicted_logits /= n_predictions
             torch.div(predicted_logits, n_predictions, out=predicted_logits)
-            # check for infs
-            if torch.any(torch.isinf(predicted_logits)):
+            # check for infs. One slice at a time because isinf on all logits temporarily needs 1.5x their memory
+            if any(torch.isinf(s).any() for s in predicted_logits.unbind(1)):
                 raise RuntimeError('Encountered inf in predicted array. Aborting... If this problem persists, '
                                    'reduce value_scaling_factor in compute_gaussian or increase the dtype of '
                                    'predicted_logits to fp32')
