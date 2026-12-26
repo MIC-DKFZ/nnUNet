@@ -74,6 +74,10 @@ def region_or_label_to_mask(segmentation: np.ndarray, region_or_label: Union[int
 
 
 def compute_tp_fp_fn_tn(mask_ref: np.ndarray, mask_pred: np.ndarray, ignore_mask: np.ndarray = None):
+    if mask_ref.shape != mask_pred.shape:
+        raise ValueError("Reference and prediction masks must have the same shape.")
+    if ignore_mask is not None and ignore_mask.shape != mask_ref.shape:
+        raise ValueError("Ignore mask must match the reference shape.")
     if ignore_mask is None:
         use_mask = np.ones_like(mask_ref, dtype=bool)
     else:
