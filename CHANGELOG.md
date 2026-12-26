@@ -15,6 +15,9 @@ The dates are the dates of the release tags.
   copying `initialize`. See [Changes that affect custom trainers][ct-pretrained].
 - The documentation explains when to train without left/right mirroring and which trainer to use for it (GitHub PR #3127).
   See [Left and right structures](documentation/how-to/train-models.md#left-and-right-structures).
+- `nnUNetv2_evaluate_folder` and `nnUNetv2_evaluate_simple` also compute the 95th percentile Hausdorff distance (HD95)
+  and the normalized surface Dice (NSD) with `--surface_metrics`. The tolerance of the NSD is 1 mm unless you set
+  `-nsd_tolerance`. Without the flag nothing changes.
 
 ### Changed
 
