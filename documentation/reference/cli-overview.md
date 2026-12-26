@@ -44,7 +44,7 @@ These use their own plans and trainers and leave the standard commands unchanged
 - `nnUNetv2_find_best_configuration`: compare configurations and determine postprocessing
 - `nnUNetv2_accumulate_crossval_results`: aggregate cross-validation results
 - `nnUNetv2_determine_postprocessing`: determine postprocessing separately
-- `nnUNetv2_evaluate_folder`: evaluate a prediction folder
+- `nnUNetv2_evaluate_folder`: evaluate a prediction folder. `--surface_metrics` adds HD95 and the normalized surface Dice
 - `nnUNetv2_evaluate_simple`: simpler evaluation entry point
 
 ## Model packaging and sharing
