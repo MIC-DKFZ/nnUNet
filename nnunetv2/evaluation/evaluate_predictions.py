@@ -74,10 +74,9 @@ def region_or_label_to_mask(segmentation: np.ndarray, region_or_label: Union[int
 
 
 def compute_tp_fp_fn_tn(mask_ref: np.ndarray, mask_pred: np.ndarray, ignore_mask: np.ndarray = None):
-    if ignore_mask is None:
-        use_mask = np.ones_like(mask_ref, dtype=bool)
-    else:
-        use_mask = ~ignore_mask
+    mask_ref = np.asarray(mask_ref, dtype=bool)
+    mask_pred = np.asarray(mask_pred, dtype=bool)
+    use_mask = True if ignore_mask is None else np.logical_not(ignore_mask)
     tp = np.sum((mask_ref & mask_pred) & use_mask)
     fp = np.sum(((~mask_ref) & mask_pred) & use_mask)
     fn = np.sum((mask_ref & (~mask_pred)) & use_mask)
