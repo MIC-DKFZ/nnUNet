@@ -1371,8 +1371,10 @@ class nnUNetTrainer(object):
         that wants only some epochs to compete overrides this.
         """
         # ema_fg_dice is computed by the logger and can be accessed like this
-        if self._best_ema is None or self.logger.get_value('ema_fg_dice', step=-1) > self._best_ema:
-            self._best_ema = self.logger.get_value('ema_fg_dice', step=-1)
+        ema = self.logger.get_value('ema_fg_dice', step=-1)
+        # the EMA is NaN until the first epoch with foreground. Any number is better than that (ema > NaN is False)
+        if self._best_ema is None or ema > self._best_ema or (np.isnan(self._best_ema) and not np.isnan(ema)):
+            self._best_ema = ema
             self.print_to_log_file(f"Yayy! New best EMA pseudo Dice: {np.round(self._best_ema, decimals=4)}")
             self.save_checkpoint(join(self.output_folder, 'checkpoint_best.safetensors'))
 

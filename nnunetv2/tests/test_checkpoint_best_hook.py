@@ -53,6 +53,24 @@ class TestCheckpointBestHook(unittest.TestCase):
     def test_on_epoch_end_goes_through_the_hook(self):
         self.assertEqual(_best_writes(_OnlyFromEpoch2, [0.1, 0.3, 0.1, 0.1, 0.5]), [2, 4])
 
+    def test_epoch_without_foreground(self):
+        # the pseudo Dice is NaN if an epoch has no foreground, neither in the reference nor predicted. That epoch does
+        # not count: EMA 0.1, 0.1, 0.12, 0.118, 0.1562
+        nan = float('nan')
+        self.assertEqual(_best_writes(nnUNetTrainer, [0.1, nan, 0.3, 0.1, 0.5]), [0, 2, 4])
+        # no foreground at the start: the first real value replaces the NaN
+        self.assertEqual(_best_writes(nnUNetTrainer, [nan, nan, 0.1, 0.05, 0.3]), [0, 2, 4])
+
+    def test_resume_with_nan_ema(self):
+        # trainings from before the fix can have a NaN EMA and _best_ema in their checkpoint_latest
+        logger = MetaLogger(None, False)
+        logger.load_checkpoint({**logger.get_checkpoint(), 'mean_fg_dice': [0.1, float('nan')],
+                                'ema_fg_dice': [0.1, float('nan')]})
+        logger.log('mean_fg_dice', 0.4, 2)
+        logger.log('mean_fg_dice', 0.2, 3)
+        self.assertEqual(logger.get_value('ema_fg_dice', step=2), 0.4)
+        self.assertAlmostEqual(logger.get_value('ema_fg_dice', step=3), 0.38)
+
 
 if __name__ == '__main__':
     unittest.main()
