@@ -8,8 +8,8 @@ The splits nnU-Net uses are generated in the `do_split` function of nnUNetTraine
 existing splits, stored as a file, and if no split exists it will create one. So if you wish to influence the split,
 manually creating a split file that will then be recognized and used is the way to go!
 
-The split file is located in the `nnUNet_preprocessed/DATASETXXX_NAME` folder. So it is best practice to first
-populate this folder by running `nnUNetv2_plan_and_preproccess`.
+For the `Dataset002_Heart` example below, run `nnUNetv2_plan_and_preprocess -d 2` to create the preprocessed dataset
+folder. The trainer looks for `splits_final.json` in `$nnUNet_preprocessed/Dataset002_Heart/`.
 
 Splits are stored as a .json file. They are a simple python list. The length of that list is the number of splits it
 contains (so it's 5 in the default nnU-Net). Each list entry is a dictionary with keys 'train' and 'val'. Values are
@@ -42,5 +42,8 @@ If you are still not sure what splits are supposed to look like, simply download
 [Medical Decathlon](http://medicaldecathlon.com/), start some training (to generate the splits) and manually inspect
 the .json file with your text editor of choice!
 
-In order to generate your custom splits, all you need to do is reproduce the data structure explained above and save it as
-`splits_final.json` in the `nnUNet_preprocessed/DATASETXXX_NAME` folder. Then use `nnUNetv2_train` etc. as usual.
+Save your custom splits as `splits_final.json` in the preprocessed dataset folder before starting training.
+
+`nnUNetv2_train` uses zero-based fold indices. For example, if your file contains three splits, train folds
+`0`, `1` and `2`. If you request fold `3`, the default trainer logs a message and uses a seeded random 80:20 split
+instead of one of your custom splits.
