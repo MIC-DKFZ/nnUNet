@@ -96,6 +96,7 @@ from nnunetv2.preprocessing.resampling.default_resampling import determine_do_se
     resample_data_or_seg_to_shape
 from nnunetv2.preprocessing.resampling.resample_torch import resample_torch_fornnunet
 from nnunetv2.inference.sliding_window_prediction import compute_gaussian, compute_steps_for_sliding_window
+from nnunetv2.utilities.channels_last import compile_options, convert_to_channels_last
 from nnunetv2.utilities.checkpoints import find_checkpoint_file, load_checkpoint_file
 from nnunetv2.utilities.helpers import empty_cache, dummy_context, is_optimized_module, unwrap_network, \
     set_default_inductor_cache_dir, compile_available
@@ -450,7 +451,8 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
         if want and (not compiled or detached_now):
             print('Using torch.compile')
             set_default_inductor_cache_dir()
-            self.network = torch.compile(unwrap_network(self.network))
+            network = unwrap_network(self.network)
+            self.network = torch.compile(network, options=compile_options(network))
         elif compiled and not want:
             print('torch.compile switched off again (compile=False / --compile off overrides nnUNet_compile)')
             self.network = self.network._orig_mod
@@ -982,6 +984,7 @@ class nnUNetPredictorStreaming(nnUNetPredictor):
                                              configuration_manager.network_arch_init_kwargs_req_import,
                                              num_input_channels, num_output_channels, allow_init=False,
                                              deep_supervision=False)
+            convert_to_channels_last(network, self.device)
             self.manual_initialization(network, plans_manager, configuration_manager, parameters, dataset_json,
                                        trainer_name, inference_allowed_mirroring_axes)
             if background:

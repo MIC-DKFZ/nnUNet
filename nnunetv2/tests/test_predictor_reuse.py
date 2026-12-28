@@ -13,6 +13,7 @@ from batchgenerators.utilities.file_and_folder_operations import join, maybe_mkd
 
 from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 from nnunetv2.inference.sliding_window_prediction import compute_gaussian
+from nnunetv2.utilities.channels_last import convert_to_channels_last
 from nnunetv2.utilities.checkpoints import save_checkpoint_file
 from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
 
@@ -147,6 +148,7 @@ class TestWeightsStayLoaded(unittest.TestCase):
         data = _cases(1)[0]
 
         predictor.network = _network()
+        convert_to_channels_last(predictor.network, predictor.device)  # like reference, for bit-identical logits
         logits, n_loads = self._predict_counting_loads(predictor, data)
         self.assertEqual(n_loads, 1)
         self.assertTrue(torch.equal(logits, _expected_logits(reference, weights[:1], data)))

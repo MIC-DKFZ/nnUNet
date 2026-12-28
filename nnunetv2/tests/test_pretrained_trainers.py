@@ -11,6 +11,7 @@ from batchgenerators.utilities.file_and_folder_operations import join, maybe_mkd
 from nnunetv2.experiment_planning import like_nnssl
 from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 from nnunetv2.training.nnUNetTrainer.pretraining.dynamicPretrainedTrainer import DynamicPretrainedTrainer
+from nnunetv2.utilities.channels_last import convert_to_channels_last
 from nnunetv2.utilities.checkpoints import save_checkpoint_file
 from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
 
@@ -93,6 +94,7 @@ class TestPretrainedTrainersAtInference(unittest.TestCase):
         self.assertFalse([w for w in caught if 'old build_network_architecture signature' in str(w.message)])
 
         x = torch.rand(1, 1, *patch_size)
+        convert_to_channels_last(reference, predictor.device)  # as the predictor does, for bit-identical outputs
         reference.eval()
         predictor.network.eval()
         with torch.no_grad():

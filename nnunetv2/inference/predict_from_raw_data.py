@@ -28,6 +28,7 @@ from nnunetv2.inference.export_prediction import export_prediction_from_logits, 
 from nnunetv2.inference.sliding_window_prediction import compute_gaussian, \
     compute_steps_for_sliding_window
 from nnunetv2.preprocessing.preprocessors.default_preprocessor import skip_seg_kwargs
+from nnunetv2.utilities.channels_last import compile_options, convert_to_channels_last
 from nnunetv2.utilities.file_path_utilities import get_output_folder, check_workers_alive_and_busy
 from nnunetv2.utilities.checkpoints import find_checkpoint_file, load_checkpoint_file
 from nnunetv2.utilities.find_objects import recursive_find_trainer_class_by_name
@@ -153,6 +154,7 @@ class nnUNetPredictor(object):
 
         # initialize network with first set of parameters, also see https://github.com/MIC-DKFZ/nnUNet/issues/2520
         network.load_state_dict(parameters[0])
+        convert_to_channels_last(network, self.device)
 
         self.network = network
         self._loaded_parameters = (weakref.ref(network), parameters[0])
@@ -165,7 +167,7 @@ class nnUNetPredictor(object):
                 and not is_optimized_module(self.network):
             print('Using torch.compile')
             set_default_inductor_cache_dir()
-            self.network = torch.compile(self.network)
+            self.network = torch.compile(self.network, options=compile_options(self.network))
 
     def manual_initialization(self, network: nn.Module, plans_manager: PlansManager,
                               configuration_manager: ConfigurationManager, parameters: Optional[List[dict]],
@@ -178,6 +180,9 @@ class nnUNetPredictor(object):
         self.configuration_manager = configuration_manager
         self.list_of_parameters = parameters
         self.network = network
+        if parameters is not None and parameters[0] is not None:
+            # otherwise it is the network of a running trainer, which decides on the format itself
+            convert_to_channels_last(network, self.device)
         # we don't know what network holds, so the first prediction loads parameters[0]
         self._loaded_parameters = None
         self.dataset_json = dataset_json
@@ -197,7 +202,7 @@ class nnUNetPredictor(object):
         if allow_compile:
             print('Using torch.compile')
             set_default_inductor_cache_dir()
-            self.network = torch.compile(self.network)
+            self.network = torch.compile(self.network, options=compile_options(self.network))
 
     @staticmethod
     def auto_detect_available_folds(model_training_output_dir, checkpoint_name):

@@ -60,6 +60,7 @@ from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainerDiceLoss import 
 from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainer_chunkedLoss import ChunkedLossMixin
 from nnunetv2.training.nnUNetTrainer.variants.training_length.nnUNetTrainer_Xepochs_NoMirroring import \
     nnUNetTrainer_2000epochs_NoMirroring
+from nnunetv2.utilities.channels_last import compile_options
 from nnunetv2.utilities.file_path_utilities import check_workers_alive_and_busy
 from nnunetv2.utilities.helpers import dummy_context, empty_cache, is_optimized_module, \
     set_default_inductor_cache_dir, unwrap_network
@@ -92,7 +93,7 @@ class nnUNetPredictorStreamingFromTrainer(nnUNetPredictorStreaming):
             raw = unwrap_network(self.network)
             if compiled:
                 set_default_inductor_cache_dir()
-                raw = torch.compile(raw)
+                raw = torch.compile(raw, options=compile_options(raw))
             self.network = raw
 
     def predict_preprocessed_case(self, data: torch.Tensor, properties: dict) -> np.ndarray:
