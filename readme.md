@@ -60,6 +60,9 @@ nnU-Net: a self-configuring method for deep learning-based biomedical image segm
 Nature Methods, 18(2), 203-211.
 ```
 
+A machine-readable citation file is also available: [`CITATION.cff`](CITATION.cff)
+(this is what powers GitHub's "Cite this repository" button).
+
 Additional recent work on residual encoder presets and benchmarking:
 
 - [nnU-Net Revisited: A Call for Rigorous Validation in 3D Medical Image Segmentation](https://arxiv.org/pdf/2404.09556.pdf)

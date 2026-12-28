@@ -1,0 +1,43 @@
+cff-version: 1.2.0
+message: "If you use nnU-Net in your research, please cite the paper below."
+title: "nnU-Net"
+type: software
+authors:
+  - given-names: "Fabian"
+    family-names: "Isensee"
+    email: "f.isensee@dkfz-heidelberg.de"
+  - name: "Helmholtz Imaging Applied Computer Vision Lab"
+abstract: "nnU-Net is a semantic segmentation framework that automatically adapts its pipeline to a dataset."
+keywords:
+  - deep learning
+  - image segmentation
+  - semantic segmentation
+  - medical image analysis
+  - medical image segmentation
+  - nnU-Net
+  - nnunet
+license: Apache-2.0
+version: "2.9.2"
+date-released: "2026-12-23"
+repository-code: "https://github.com/MIC-DKFZ/nnUNet"
+preferred-citation:
+  type: article
+  title: "nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation"
+  authors:
+    - given-names: "F."
+      family-names: "Isensee"
+    - given-names: "P. F."
+      family-names: "Jaeger"
+    - given-names: "S. A."
+      family-names: "Kohl"
+    - given-names: "J."
+      family-names: "Petersen"
+    - given-names: "K. H."
+      family-names: "Maier-Hein"
+  journal: "Nature Methods"
+  year: 2021
+  volume: "18"
+  issue: 2
+  start: 203
+  end: 211
+  doi: "10.1038/s41592-020-01008-z"
