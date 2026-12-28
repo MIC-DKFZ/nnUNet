@@ -96,10 +96,11 @@ class RescaleTo01Normalization(ImageNormalization):
 
     def run(self, image: np.ndarray, seg: np.ndarray = None) -> np.ndarray:
         eps = 1e-8 if not self.target_dtype == np.float16 else 1e-4
-        image = image.astype(self.target_dtype, copy=False)
+        work_dtype = np.float32 if self.target_dtype == np.float16 else self.target_dtype
+        image = image.astype(work_dtype, copy=False)
         image -= image.min()
         image /= np.clip(image.max(), a_min=eps, a_max=None)
-        return image
+        return image.astype(self.target_dtype, copy=False)
 
 
 class RGBTo01Normalization(ImageNormalization):
