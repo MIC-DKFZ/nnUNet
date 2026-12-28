@@ -14,6 +14,9 @@ from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
 from nnunetv2.utilities.collate_outputs import collate_outputs, outputs_to_host
 
 CUDA = torch.cuda.is_available()
+# Up to torch 2.10 the fused SGD kernel computes in float64 and rounds once at the end, foreach SGD rounds to float32
+# after every operation: single weights differ in the last bit. Since 2.11 both compute in float32 and agree exactly
+FUSED_SGD_IS_FLOAT32 = torch.__version__ >= (2, 11)
 
 
 def _trainer(device: str = 'cpu') -> nnUNetTrainer:
@@ -248,6 +251,12 @@ class TestFusedSGD(unittest.TestCase):
         torch.manual_seed(1)
         self.grads = [[torch.randn_like(p) * 1e-2 for p in net.parameters()] for _ in range(4)]
 
+    def _assert_same_parameters(self, net_a, net_b, msg: str = ''):
+        # the tolerance is far below one update here (about 1e-4): a lost momentum or a skipped step still fails
+        atol = 0 if FUSED_SGD_IS_FLOAT32 else 1e-7
+        for a, b in zip(net_a.parameters(), net_b.parameters()):
+            self.assertLessEqual((a - b).abs().max().item(), atol, msg)
+
     def _train(self, fused: bool, infs, net=None):
         network = net if net is not None else _net()
         if fused:
@@ -267,8 +276,7 @@ class TestFusedSGD(unittest.TestCase):
             net_fused, opt_fused, _ = self._train(True, infs)
             self.assertTrue(opt_fused.param_groups[0]['fused'])
             net_foreach, _, _ = self._train(False, infs)
-            for a, b in zip(net_fused.parameters(), net_foreach.parameters()):
-                self.assertTrue(torch.equal(a, b), f'differs with overflows {infs}')
+            self._assert_same_parameters(net_fused, net_foreach, f'differs with overflows {infs}')
 
     def test_continue_foreach_checkpoint_without_some_momentum_buffers(self):
         # a parameter that has not received a gradient yet (e.g. a frozen layer) has no momentum buffer in a foreach
@@ -294,8 +302,7 @@ class TestFusedSGD(unittest.TestCase):
         scaler.load_state_dict(ckpt['scaler'])
         for g in self.grads[2:]:
             _scaled_step(t.network, t.optimizer, scaler, g, False)
-        for a, b in zip(t.network.parameters(), net_ref.parameters()):
-            self.assertTrue(torch.equal(a, b))
+        self._assert_same_parameters(t.network, net_ref)
 
     def test_continue_foreach_checkpoint_with_fused_sgd(self):
         # 2 foreach steps, checkpoint, 2 more: the reference. A fused trainer that loads the checkpoint must keep fused
@@ -316,8 +323,7 @@ class TestFusedSGD(unittest.TestCase):
         self.assertTrue(t.optimizer.param_groups[0]['fused'])
         for g in rest:
             _scaled_step(t.network, t.optimizer, scaler, g, False)
-        for a, b in zip(t.network.parameters(), net_ref.parameters()):
-            self.assertTrue(torch.equal(a, b))
+        self._assert_same_parameters(t.network, net_ref)
 
 
 if __name__ == '__main__':
