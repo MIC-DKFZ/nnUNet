@@ -197,7 +197,8 @@ class nnUNetTrainerDA5(nnUNetTrainer):
 
         transforms.append(RandomTransform(
             BlankRectangleTransform(
-                rectangle_size=[[max(1, p // 10), p // 3] for p in patch_size],
+                # the upper bound is exclusive, so it must be at least 2 (patch axes with less than 6 voxels)
+                rectangle_size=[[max(1, p // 10), max(2, p // 3)] for p in patch_size],
                 rectangle_value=torch.mean,
                 num_rectangles=(1, 5),
                 force_square=False, p_per_channel=0.5
@@ -320,7 +321,7 @@ class nnUNetTrainerDA5ord0(nnUNetTrainerDA5):
 
 
 def _brightnessadditive_localgamma_transform_scale(x, y):
-    return np.exp(np.random.uniform(np.log(x[y] // 6), np.log(x[y])))
+    return np.exp(np.random.uniform(np.log(max(1, x[y] // 6)), np.log(x[y])))
 
 
 def _brightness_gradient_additive_max_strength(_x, _y):
