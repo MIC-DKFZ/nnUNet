@@ -9,7 +9,7 @@ from batchgenerators.utilities.file_and_folder_operations import subfiles, join,
 from nnunetv2.configuration import default_num_processes
 from nnunetv2.imageio.base_reader_writer import BaseReaderWriter
 from nnunetv2.imageio.reader_writer_registry import determine_reader_writer_from_dataset_json, \
-    determine_reader_writer_from_file_ending
+    determine_reader_writer_from_file_ending, LIST_OF_IO_CLASSES
 from nnunetv2.imageio.simpleitk_reader_writer import SimpleITKIO
 # the Evaluator class of the previous nnU-Net was great and all but man was it overengineered. Keep it simple
 from nnunetv2.utilities.json_export import recursive_fix_for_json_export
@@ -288,7 +288,11 @@ def compute_metrics_on_folder_simple(folder_ref: str, folder_pred: str, labels: 
                                      num_processes: int = default_num_processes,
                                      ignore_label: int = None,
                                      chill: bool = False):
-    example_file = subfiles(folder_ref, join=True)[0]
+    # there can be other files next to the segmentations, for example the spacing files of 3D TIFFs (case.json, which is
+    # sorted before case.tif) or a dataset.json. Take the first file that one of our readers knows
+    files = subfiles(folder_ref, join=True)
+    known_file_endings = tuple(e for rw in LIST_OF_IO_CLASSES for e in rw.supported_file_endings)
+    example_file = next((i for i in files if i.lower().endswith(known_file_endings)), files[0])
     file_ending = os.path.splitext(example_file)[-1]
     rw = determine_reader_writer_from_file_ending(file_ending, example_file, allow_nonmatching_filename=True,
                                                   verbose=False)()
