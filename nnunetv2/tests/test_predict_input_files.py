@@ -1,5 +1,5 @@
 """
-nnUNetv2_predict names the input files that do not fit the model (no _XXXX channel suffix, wrong number of channels)
+nnUNetv2_predict names the input files that do not fit the model (no _XXXX channel suffix, more files than channels)
 instead of stopping with an IndexError, or with a dead preprocessing worker.
 """
 import os
@@ -43,11 +43,15 @@ class TestPredictInputFiles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"b\.nii\.gz"):
             self.predictor._manage_input_and_output_lists(self.folder('a_0000', 'b'), 'out')
 
-    def test_wrong_number_of_channels(self):
+    def test_too_many_channel_files(self):
         with self.assertRaisesRegex(ValueError, '1 input channel'):
             self.predictor._manage_input_and_output_lists(self.folder('a_0000', 'a_0001'), 'out')
-        with self.assertRaisesRegex(ValueError, '1 input channel'):
-            self.predictor._manage_input_and_output_lists([[]], 'out')
+
+    def test_one_file_can_hold_several_channels(self):
+        folder = self.folder('a_0000')
+        with mock.patch.dict(self.predictor.dataset_json, {'channel_names': {'0': 'R', '1': 'G', '2': 'B'}}):
+            lists, _, _ = self.predictor._manage_input_and_output_lists(folder, 'out')
+        self.assertEqual(lists, [[join(folder, 'a_0000.nii.gz')]])
 
 
 if __name__ == '__main__':
