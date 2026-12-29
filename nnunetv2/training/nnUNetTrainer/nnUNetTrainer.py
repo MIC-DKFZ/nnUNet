@@ -1581,10 +1581,10 @@ class nnUNetTrainer(object):
                             next_stage_config_manager = self.plans_manager.get_configuration(n)
                             expected_preprocessed_folder = join(nnUNet_preprocessed, self.plans_manager.dataset_name,
                                                                 next_stage_config_manager.data_identifier)
-                            # next stage may have a different dataset class, do not use self.dataset_class
-                            dataset_class = infer_dataset_class(expected_preprocessed_folder)
 
                             try:
+                                # next stage may have a different dataset class, do not use self.dataset_class
+                                dataset_class = infer_dataset_class(expected_preprocessed_folder)
                                 # we do this so that we can use the dataset class and do not have to hard code how
                                 # preprocessed training cases are stored. get_shape only reads the array header.
                                 tmp = dataset_class(expected_preprocessed_folder, [k])
