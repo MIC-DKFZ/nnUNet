@@ -145,11 +145,14 @@ def select_slice_to_plot2(image: np.ndarray, segmentation: np.ndarray) -> int:
 
 
 def plot_overlay(image_file: str, segmentation_file: str, image_reader_writer: BaseReaderWriter, output_file: str,
-                 overlay_intensity: float = 0.6):
+                 overlay_intensity: float = 0.6, channel_idx: int = 0):
+    """
+    channel_idx selects the channel within image_file. It is only needed for files that hold several channels (RGB)
+    """
     import matplotlib.pyplot as plt
 
     image, props = image_reader_writer.read_images((image_file, ))
-    image = image[0]
+    image = image[channel_idx]
     seg, props_seg = image_reader_writer.read_seg(segmentation_file)
     seg = seg[0]
 
@@ -185,11 +188,12 @@ def plot_overlay_preprocessed(dataset: nnUNetBaseDataset, k: str, output_folder:
 
 def multiprocessing_plot_overlay(list_of_image_files, list_of_seg_files, image_reader_writer,
                                  list_of_output_files, overlay_intensity,
-                                 num_processes=8):
+                                 num_processes=8, channel_idx=0):
     with multiprocessing.get_context("spawn").Pool(num_processes) as p:
         r = p.starmap_async(plot_overlay, zip(
             list_of_image_files, list_of_seg_files, [image_reader_writer] * len(list_of_output_files),
-            list_of_output_files, [overlay_intensity] * len(list_of_output_files)
+            list_of_output_files, [overlay_intensity] * len(list_of_output_files),
+            [channel_idx] * len(list_of_output_files)
         ))
         r.get()
 
@@ -215,7 +219,9 @@ def generate_overlays_from_raw(dataset_name_or_id: Union[int, str], output_folde
     dataset_json = load_json(join(folder, 'dataset.json'))
     dataset = get_filenames_of_train_images_and_targets(folder, dataset_json)
 
-    image_files = [v['images'][channel_idx] for v in dataset.values()]
+    # RGB images have all their channels in one file. Then channel_idx is the channel in that file
+    single_file = all([len(v['images']) == 1 for v in dataset.values()])
+    image_files = [v['images'][0 if single_file else channel_idx] for v in dataset.values()]
     seg_files = [v['label'] for v in dataset.values()]
 
     assert all([isfile(i) for i in image_files])
@@ -225,7 +231,8 @@ def generate_overlays_from_raw(dataset_name_or_id: Union[int, str], output_folde
     output_files = [join(output_folder, i + '.png') for i in dataset.keys()]
 
     image_reader_writer = determine_reader_writer_from_dataset_json(dataset_json, image_files[0])()
-    multiprocessing_plot_overlay(image_files, seg_files, image_reader_writer, output_files, overlay_intensity, num_processes)
+    multiprocessing_plot_overlay(image_files, seg_files, image_reader_writer, output_files, overlay_intensity,
+                                 num_processes, channel_idx if single_file else 0)
 
 
 def generate_overlays_from_preprocessed(dataset_name_or_id: Union[int, str], output_folder: str,
