@@ -4,6 +4,7 @@ import warnings
 import weakref
 import multiprocessing
 import os
+import re
 from copy import deepcopy
 from queue import Queue
 from threading import Thread
@@ -15,7 +16,7 @@ import torch
 from acvl_utils.cropping_and_padding.padding import pad_nd_image
 from batchgenerators.dataloading.multi_threaded_augmenter import MultiThreadedAugmenter
 from batchgenerators.utilities.file_and_folder_operations import load_json, join, isfile, maybe_mkdir_p, isdir, subdirs, \
-    save_json
+    save_json, subfiles
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 from tqdm import tqdm
@@ -217,9 +218,20 @@ class nnUNetPredictor(object):
                                        part_id: int = 0,
                                        num_parts: int = 1,
                                        save_probabilities: bool = False):
+        file_ending = self.dataset_json['file_ending']
         if isinstance(list_of_lists_or_source_folder, str):
+            misnamed = [i for i in subfiles(list_of_lists_or_source_folder, suffix=file_ending, join=False)
+                        if not re.fullmatch(r'.+_\d{4}' + re.escape(file_ending), i)]
+            if misnamed:
+                raise ValueError(f'Input files must be named CASE_XXXX{file_ending} (XXXX = channel index, '
+                                 f'CASE_0000{file_ending} for a single channel), these are not: {misnamed[:5]}')
             list_of_lists_or_source_folder = create_lists_from_splitted_dataset_folder(list_of_lists_or_source_folder,
-                                                                                       self.dataset_json['file_ending'])
+                                                                                       file_ending)
+        channel_names = self.dataset_json.get('channel_names', self.dataset_json.get('modality'))
+        wrong = [i for i in list_of_lists_or_source_folder if channel_names is not None and len(i) != len(channel_names)]
+        if wrong:
+            raise ValueError(f'This model takes {len(channel_names)} input channel(s) ({list(channel_names.values())}), '
+                             f'so every case needs exactly that many files. Got: {wrong[:3]}')
         print(f'There are {len(list_of_lists_or_source_folder)} cases in the source folder')
         list_of_lists_or_source_folder = list_of_lists_or_source_folder[part_id::num_parts]
         caseids = [os.path.basename(i[0])[:-(len(self.dataset_json['file_ending']) + 5)] for i in
