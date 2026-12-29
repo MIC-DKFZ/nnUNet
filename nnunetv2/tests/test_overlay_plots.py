@@ -1,10 +1,15 @@
 import unittest
 import warnings
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+from batchgenerators.utilities.file_and_folder_operations import join, maybe_mkdir_p, save_json
+from skimage import io
 
-from nnunetv2.utilities.overlay_plots import color_cycle, generate_overlay, hex_to_rgb, select_slice_to_plot2
+from nnunetv2.utilities.overlay_plots import color_cycle, generate_overlay, generate_overlays_from_raw, hex_to_rgb, \
+    select_slice_to_plot2
 
 
 class TestGenerateOverlay(unittest.TestCase):
@@ -121,6 +126,38 @@ class TestSelectSliceToPlot2(unittest.TestCase):
             warnings.simplefilter('ignore', RuntimeWarning)  # mean of no classes
             self.assertEqual(select_slice_to_plot2(np.zeros(seg.shape), seg), 0)
             self.assertEqual(self._one_pass_per_class(np.zeros(seg.shape), seg), 0)
+
+
+class TestOverlaysFromRaw(unittest.TestCase):
+    def _check(self, rgb_in_one_file: bool):
+        # channel_idx must select the same channel no matter whether the channels are in one file (RGB) or in several
+        dataset_name = 'Dataset997_OverlayTest'
+        image = np.random.default_rng(0).integers(0, 256, size=(8, 9, 3), dtype=np.uint8)
+        seg = np.zeros(image.shape[:2], dtype=np.uint8)
+        seg[2:5, 3:6] = 1
+        with TemporaryDirectory() as raw, TemporaryDirectory() as out:
+            folder = join(raw, dataset_name)
+            maybe_mkdir_p(join(folder, 'imagesTr'))
+            maybe_mkdir_p(join(folder, 'labelsTr'))
+            if rgb_in_one_file:
+                io.imsave(join(folder, 'imagesTr', 'case_0000.png'), image, check_contrast=False)
+            else:
+                for c in range(3):
+                    io.imsave(join(folder, 'imagesTr', f'case_{c:04d}.png'), image[..., c], check_contrast=False)
+            io.imsave(join(folder, 'labelsTr', 'case.png'), seg, check_contrast=False)
+            save_json({'channel_names': {'0': 'R', '1': 'G', '2': 'B'}, 'labels': {'background': 0, 'fg': 1},
+                       'numTraining': 1, 'file_ending': '.png'}, join(folder, 'dataset.json'))
+            with patch('nnunetv2.utilities.overlay_plots.nnUNet_raw', raw):
+                for c in range(3):
+                    generate_overlays_from_raw(dataset_name, out, num_processes=1, channel_idx=c)
+                    np.testing.assert_array_equal(io.imread(join(out, 'case.png'))[..., :3],
+                                                  generate_overlay(image[..., c].astype(np.float32), seg))
+
+    def test_rgb_in_one_file(self):
+        self._check(True)
+
+    def test_one_file_per_channel(self):
+        self._check(False)
 
 
 if __name__ == '__main__':
