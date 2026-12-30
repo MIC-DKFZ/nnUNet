@@ -5,8 +5,8 @@ import weakref
 import multiprocessing
 import os
 from copy import deepcopy
-from queue import Queue
-from threading import Thread
+from queue import Empty, Queue
+from threading import Event, Thread
 from time import sleep
 from typing import Tuple, Union, List, Optional
 
@@ -636,13 +636,20 @@ class nnUNetPredictor(object):
                                                        slicers,
                                                        do_on_device: bool = True,
                                                        ):
-        predicted_logits = n_predictions = prediction = gaussian = workon = None
+        predicted_logits = n_predictions = prediction = gaussian = workon = item = queue = t = None
+        abort = Event()
         results_device = self.device if do_on_device else torch.device('cpu')
 
         def producer(d, slh, q):
-            for s in slh:
-                q.put((torch.clone(d[s][None], memory_format=torch.contiguous_format).to(self.device), s))
-            q.put('end')
+            try:
+                for s in slh:
+                    if abort.is_set():
+                        return
+                    q.put((torch.clone(d[s][None], memory_format=torch.contiguous_format).to(self.device), s))
+                q.put('end')
+            except Exception as e:
+                # raised again by the main thread, which would otherwise wait for the next patch forever
+                q.put(e)
 
         try:
             empty_cache(self.device)
@@ -676,6 +683,8 @@ class nnUNetPredictor(object):
             with tqdm(desc=None, total=len(slicers), disable=not self.allow_tqdm) as pbar:
                 while True:
                     item = queue.get()
+                    if isinstance(item, Exception):
+                        raise item
                     if item == 'end':
                         queue.task_done()
                         break
@@ -699,7 +708,15 @@ class nnUNetPredictor(object):
                                    'predicted_logits to fp32')
             return predicted_logits
         except Exception as e:
-            del predicted_logits, n_predictions, prediction, gaussian, workon
+            # stop the producer. It would otherwise wait for space in the queue forever and keep the image and up to
+            # three patches in GPU memory
+            abort.set()
+            while t is not None and (t.is_alive() or not queue.empty()):
+                try:
+                    queue.get(timeout=0.01)
+                except Empty:
+                    pass
+            del predicted_logits, n_predictions, prediction, gaussian, workon, item, queue, data
             empty_cache(self.device)
             empty_cache(results_device)
             raise e
@@ -736,12 +753,15 @@ class nnUNetPredictor(object):
 
             if self.perform_everything_on_device and self.device != 'cpu':
                 # we need to try except here because we can run OOM in which case we need to fall back to CPU as a results device
+                predicted_logits = None
                 try:
                     predicted_logits = self._internal_predict_sliding_window_return_logits(data, slicers,
                                                                                            self.perform_everything_on_device)
                 except RuntimeError:
                     print(
                         'Prediction on device was unsuccessful, probably due to a lack of memory. Moving results arrays to CPU')
+                # not in the except block, because the error keeps the feature maps of the first attempt in GPU memory
+                if predicted_logits is None:
                     empty_cache(self.device)
                     predicted_logits = self._internal_predict_sliding_window_return_logits(data, slicers, False)
             else:
