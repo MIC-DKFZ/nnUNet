@@ -44,9 +44,12 @@ def accumulate_cv_results(trained_model_folder,
 
     if did_we_copy_something or not isfile(join(merged_output_folder, 'summary.json')):
         label_manager = plans_manager.get_label_manager(dataset_json)
-        gt_folder = join(nnUNet_raw, plans_manager.dataset_name, 'labelsTr')
-        if not isdir(gt_folder):
+        # same reference as the validation of the folds, the ensembles and the postprocessing. labelsTr is only the
+        # fallback: with a 'dataset' key in dataset.json the labels can have other names or be in another folder
+        if nnUNet_preprocessed and isdir(join(nnUNet_preprocessed, plans_manager.dataset_name, 'gt_segmentations')):
             gt_folder = join(nnUNet_preprocessed, plans_manager.dataset_name, 'gt_segmentations')
+        else:
+            gt_folder = join(nnUNet_raw, plans_manager.dataset_name, 'labelsTr')
         compute_metrics_on_folder(gt_folder,
                                   merged_output_folder,
                                   join(merged_output_folder, 'summary.json'),
