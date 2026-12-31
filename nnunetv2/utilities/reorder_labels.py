@@ -32,17 +32,20 @@ _SEG_LAYER = re.compile(r'(^|\.)seg_layers\.\d+\.(weight|bias)$')
 
 
 def label_permutation(old_labels: Dict[str, int], new_labels: Dict[str, int]) -> List[int]:
-    """perm with new channel j = old channel perm[j]. Both mappings must name the same labels with ids 0 .. C-1."""
+    """perm with new channel j = old channel perm[j]. Both mappings must name the same labels with consecutive ids.
+    The ignore label, if present, has no output channel and must have the highest id."""
     for name, labels in (('old', old_labels), ('new', new_labels)):
         if any(not isinstance(v, int) or isinstance(v, bool) for v in labels.values()):
             raise ValueError(f'The {name} labels are not plain integer ids (region-based models are not supported): '
                              f'{labels}')
         if sorted(labels.values()) != list(range(len(labels))):
             raise ValueError(f'The {name} label ids must be 0 .. {len(labels) - 1}, each once: {sorted(labels.values())}')
+        if 'ignore' in labels and labels['ignore'] != len(labels) - 1:
+            raise ValueError(f'The {name} ignore label must have the highest id: {labels}')
     if set(old_labels) != set(new_labels):
         raise ValueError(f'The label names differ. Only in the model: {sorted(set(old_labels) - set(new_labels))}; '
                          f'only in the new labels: {sorted(set(new_labels) - set(old_labels))}')
-    return [old_labels[name] for name, _ in sorted(new_labels.items(), key=lambda kv: kv[1])]
+    return [old_labels[name] for name, _ in sorted(new_labels.items(), key=lambda kv: kv[1]) if name != 'ignore']
 
 
 def permute_seg_layers(network_weights: dict, perm: Sequence[int]) -> dict:
